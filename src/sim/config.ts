@@ -1,13 +1,35 @@
 /** The five levels, by number. */
 export type LevelNumber = 1 | 2 | 3 | 4 | 5;
 
+/** A [min, max] range a value is picked from at random. */
+export type Range = readonly [min: number, max: number];
+
+/**
+ * L3's twist: sideways gusts that change how fast the world scrolls.
+ * A headwind subtracts its strength from the scroll speed (never below 0);
+ * a tailwind adds it. Times are seconds, strengths px/s.
+ */
+export interface WindTwist {
+  kind: "wind";
+  /** How long before a gust its warning is announced. */
+  warningTime: number;
+  /** Calm time from the start of a run, or the end of a gust, to the next gust. */
+  calmTime: Range;
+  /** How long a gust blows. */
+  gustDuration: Range;
+  /** How much a headwind slows the scrolling. */
+  headwindStrength: Range;
+  /** How much a tailwind speeds the scrolling up. */
+  tailwindStrength: Range;
+}
+
 /**
  * Each level adds at most one twist on top of its physics, chosen by `kind`.
- * L3–L5 parameters are placeholders until their own tickets tune them.
+ * L4–L5 parameters are placeholders until their own tickets tune them.
  */
 export type Twist =
   | { kind: "none" }
-  | { kind: "wind" }
+  | WindTwist
   | { kind: "glitch" }
   | { kind: "dual" };
 
@@ -96,7 +118,18 @@ const EASY_LEVEL: LevelConfig = {
 export const LEVELS: readonly LevelConfig[] = [
   EASY_LEVEL,
   NORMAL_LEVEL,
-  { ...NORMAL_LEVEL, level: 3, twist: { kind: "wind" } },
+  {
+    ...NORMAL_LEVEL,
+    level: 3,
+    twist: {
+      kind: "wind",
+      warningTime: 1.2,
+      calmTime: [2.5, 4.5],
+      gustDuration: [2, 3.5],
+      headwindStrength: [35, 75],
+      tailwindStrength: [30, 55],
+    },
+  },
   { ...NORMAL_LEVEL, level: 4, twist: { kind: "glitch" } },
   { ...NORMAL_LEVEL, level: 5, twist: { kind: "dual" }, flapperCount: 2 },
 ];

@@ -44,7 +44,7 @@ export interface GlitchTwist {
 
 /**
  * Each level adds at most one twist on top of its physics, chosen by `kind`.
- * L5 parameters are placeholders until its own ticket tunes them.
+ * L5's `dual` twist has no parameters: it is the L2 baseline with two flappers.
  */
 export type Twist =
   | { kind: "none" }

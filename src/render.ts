@@ -3,7 +3,7 @@
  * snapshot and never changes it. Real art lands in the factory art pass.
  */
 import { WORLD } from "./sim/config";
-import type { PipeState, SimState, WindDirection } from "./sim/simulation";
+import type { FlapperState, PipeState, SimEvent, SimState, WindDirection } from "./sim/simulation";
 
 const COLOURS = {
   sky: "#3a4440",
@@ -11,6 +11,10 @@ const COLOURS = {
   pipeEdge: "#5a3420",
   floor: "#1e1f1d",
   claude: "#d97757",
+  gpt: "#d8dcd6",
+  gptMark: "#2a2e2c",
+  cone: "rgba(240, 245, 220, 0.35)",
+  coneEdge: "rgba(240, 245, 220, 0.6)",
   eye: "#000000",
   text: "#ffffff",
   textOutline: "#000000",
@@ -25,6 +29,11 @@ const COLOURS = {
 /** Size of one cell in the glitch code overlay, px. */
 const CODE_CELL = 4;
 
+/** How long GPT's light cone shines after each flap, in steps. */
+const CONE_STEPS = 18;
+/** How far GPT's light cone reaches down, px. */
+const CONE_LENGTH = 46;
+
 /** Strength at which the windsock is drawn fully out, px/s. */
 const FULL_SOCK_STRENGTH = 75;
 const SMOG_STREAKS = 14;
@@ -32,6 +41,8 @@ const SMOG_STREAKS = 14;
 export type Overlay = "ready" | "playing" | "over";
 
 export interface Renderer {
+  /** Takes in a step's events, for visual effects that outlive the step. */
+  notice(events: readonly SimEvent[], tick: number): void;
   draw(state: SimState, overlay: Overlay, level: number): void;
 }
 
@@ -41,6 +52,12 @@ export function createRenderer(screen: HTMLCanvasElement): Renderer {
   low.height = WORLD.height;
   const g = low.getContext("2d")!;
   const out = screen.getContext("2d")!;
+  /** Tick of GPT's last flap, for its light cone. */
+  let gptFlapTick = -Infinity;
+
+  function notice(events: readonly SimEvent[], tick: number): void {
+    for (const e of events) if (e.type === "flap" && e.flapper === 1) gptFlapTick = tick;
+  }
 
   /** Scales the low-res canvas up by the largest whole number that fits the window. */
   function fitToWindow(): void {
@@ -158,6 +175,45 @@ export function createRenderer(screen: HTMLCanvasElement): Renderer {
     if (p.glitch.intensity > 0) codeOverlay(p, x, top, bottom, tick);
   }
 
+  function drawClaude(f: FlapperState): void {
+    const x = Math.round(f.x);
+    const y = Math.round(f.y);
+    g.fillStyle = COLOURS.claude;
+    g.fillRect(x, y, f.width, f.height);
+    g.fillStyle = COLOURS.eye;
+    g.fillRect(x + 4, y + 3, 2, 3);
+    g.fillRect(x + f.width - 6, y + 3, 2, 3);
+  }
+
+  /** Placeholder GPT: a pale block with a dark ring, clearly not Claude. */
+  function drawGpt(f: FlapperState): void {
+    const x = Math.round(f.x);
+    const y = Math.round(f.y);
+    g.fillStyle = COLOURS.gpt;
+    g.fillRect(x, y, f.width, f.height);
+    g.fillStyle = COLOURS.gptMark;
+    g.fillRect(x + 4, y + 2, 8, 2);
+    g.fillRect(x + 4, y + f.height - 4, 8, 2);
+    g.fillRect(x + 3, y + 3, 2, f.height - 6);
+    g.fillRect(x + f.width - 5, y + 3, 2, f.height - 6);
+  }
+
+  /** A fading cone of light shining down from GPT's underside after each flap. */
+  function lightCone(f: FlapperState, tick: number): void {
+    const age = tick - gptFlapTick;
+    if (age < 0 || age >= CONE_STEPS) return;
+    const fade = 1 - age / CONE_STEPS;
+    const cx = Math.round(f.x + f.width / 2);
+    const top = Math.round(f.y + f.height);
+    g.globalAlpha = fade;
+    for (let i = 0; i < CONE_LENGTH; i++) {
+      const half = 3 + Math.floor(i / 3);
+      g.fillStyle = i % 2 === 0 ? COLOURS.cone : COLOURS.coneEdge;
+      g.fillRect(cx - half, top + i, half * 2, 1);
+    }
+    g.globalAlpha = 1;
+  }
+
   function draw(state: SimState, overlay: Overlay, level: number): void {
     g.fillStyle = COLOURS.sky;
     g.fillRect(0, 0, WORLD.width, WORLD.height);
@@ -167,15 +223,12 @@ export function createRenderer(screen: HTMLCanvasElement): Renderer {
     g.fillStyle = COLOURS.floor;
     g.fillRect(0, WORLD.floorY, WORLD.width, WORLD.height - WORLD.floorY);
 
-    for (const f of state.flappers) {
-      const x = Math.round(f.x);
-      const y = Math.round(f.y);
-      g.fillStyle = COLOURS.claude;
-      g.fillRect(x, y, f.width, f.height);
-      g.fillStyle = COLOURS.eye;
-      g.fillRect(x + 4, y + 3, 2, 3);
-      g.fillRect(x + f.width - 6, y + 3, 2, 3);
+    // GPT first, so Claude is drawn on top where they overlap.
+    if (state.flappers[1]) {
+      lightCone(state.flappers[1], state.tick);
+      drawGpt(state.flappers[1]);
     }
+    drawClaude(state.flappers[0]);
 
     const { current, upcoming } = state.wind;
     if (current) smogStreaks(current.direction, current.strength, state.tick);
@@ -186,7 +239,7 @@ export function createRenderer(screen: HTMLCanvasElement): Renderer {
     text(String(state.score), 12, 24);
     if (overlay === "ready") {
       text(`LEVEL ${level}`, 190, 12);
-      text("SPACE / UP / CLICK", 210, 10);
+      text(state.flappers.length > 1 ? "CLAUDE: SPACE  GPT: UP" : "SPACE / UP / CLICK", 210, 10);
       text("KEYS 1-5: SWITCH LEVEL", 226, 8);
     }
     if (overlay === "over") {
@@ -197,5 +250,5 @@ export function createRenderer(screen: HTMLCanvasElement): Renderer {
     out.drawImage(low, 0, 0, screen.width, screen.height);
   }
 
-  return { draw };
+  return { notice, draw };
 }

@@ -50,7 +50,7 @@ export interface PipeState {
   gapTop: number;
   /** Top edge of the bottom pipe. */
   gapBottom: number;
-  /** Whether the flapper has passed this pair and scored for it. */
+  /** Whether every flapper has passed this pair, so it has scored. */
   passed: boolean;
   /** Visual-only glitch for this step, separate from the hitbox. */
   glitch: PipeGlitch;
@@ -104,7 +104,10 @@ export type SimEvent =
   | { type: "gustStart"; direction: WindDirection; strength: number }
   | { type: "gustEnd"; direction: WindDirection };
 
-/** Inputs for one step: whether each flapper flaps, by index. */
+/**
+ * Inputs for one step: whether each flapper flaps, by index. Flapper 0 is
+ * Claude; in L5, flapper 1 is GPT.
+ */
 export interface StepInput {
   flaps: readonly boolean[];
 }
@@ -116,10 +119,17 @@ export interface Simulation {
   readonly state: SimState;
 }
 
-const FLAPPER_X = 60;
 const FLAPPER_WIDTH = 16;
 const FLAPPER_HEIGHT = 12;
-const FLAPPER_START_Y = 150;
+/**
+ * Where each flapper starts, by index. A lone flapper starts at the first spot.
+ * In L5 GPT trails Claude slightly but still overlaps it horizontally, so both
+ * fly the same lane and can pass through each other.
+ */
+const FLAPPER_STARTS = [
+  { x: 60, y: 150 },
+  { x: 50, y: 175 },
+] as const;
 /** Distance past the right edge of the screen where the first pipe appears. */
 const FIRST_PIPE_OFFSET = 60;
 
@@ -232,14 +242,15 @@ export function createSimulation(config: LevelConfig, seed: number): Simulation 
   const minCentre = config.gapMargin + config.gapSize / 2;
   const maxCentre = WORLD.floorY - config.gapMargin - config.gapSize / 2;
 
-  const flapper: FlapperState = {
-    x: FLAPPER_X,
-    y: FLAPPER_START_Y,
+  // Flappers never interact with each other: each only meets pipes and bounds.
+  const flappers: FlapperState[] = FLAPPER_STARTS.slice(0, config.flapperCount).map(({ x, y }) => ({
+    x,
+    y,
     vy: 0,
     width: FLAPPER_WIDTH,
     height: FLAPPER_HEIGHT,
     alive: true,
-  };
+  }));
   const pipes: PipeState[] = [];
   let nextPipeId = 0;
   let lastCentre: number | undefined;
@@ -290,51 +301,58 @@ export function createSimulation(config: LevelConfig, seed: number): Simulation 
   function step(input: StepInput): SimEvent[] {
     tick++;
     if (!alive) {
-      // The world has stopped; the wreck drops to the floor.
-      fall(flapper);
-      flapper.y = Math.min(flapper.y, WORLD.floorY - flapper.height);
+      // The world has stopped; the wrecks drop to the floor.
+      for (const f of flappers) {
+        fall(f);
+        f.y = Math.min(f.y, WORLD.floorY - f.height);
+      }
       return [];
     }
 
     const events: SimEvent[] = wind.advance(tick);
 
-    if (input.flaps[0]) {
-      flapper.vy = -config.flapStrength;
-      events.push({ type: "flap", flapper: 0 });
-    }
-    fall(flapper);
-    if (config.ceilingStops && flapper.y < 0) {
-      flapper.y = 0;
-      flapper.vy = Math.max(flapper.vy, 0);
-    }
+    flappers.forEach((f, i) => {
+      if (input.flaps[i]) {
+        f.vy = -config.flapStrength;
+        events.push({ type: "flap", flapper: i });
+      }
+      fall(f);
+      if (config.ceilingStops && f.y < 0) {
+        f.y = 0;
+        f.vy = Math.max(f.vy, 0);
+      }
+    });
 
     for (const p of pipes) p.x -= scrollSpeed() * FIXED_DT;
     refillPipes();
 
-    let cause: CrashCause | undefined;
-    if (pipes.some((p) => hitsPipe(flapper, p))) cause = "pipe";
-    else if (flapper.y + flapper.height >= WORLD.floorY) {
-      flapper.y = WORLD.floorY - flapper.height;
-      if (config.floorKills) cause = "floor";
-      else flapper.vy = 0;
-    }
+    // Any one flapper crashing ends the run.
+    flappers.forEach((f, i) => {
+      let cause: CrashCause | undefined;
+      if (pipes.some((p) => hitsPipe(f, p))) cause = "pipe";
+      else if (f.y + f.height >= WORLD.floorY) {
+        f.y = WORLD.floorY - f.height;
+        if (config.floorKills) cause = "floor";
+        else f.vy = 0;
+      }
+      if (cause) {
+        f.alive = false;
+        alive = false;
+        events.push({ type: "crash", flapper: i, cause });
+      }
+    });
+    if (!alive) return events;
 
-    if (cause) {
-      flapper.alive = false;
-      alive = false;
-      events.push({ type: "crash", flapper: 0, cause });
-      return events;
-    }
-
+    // A pair scores once every flapper is past it.
     for (const p of pipes) {
-      if (!p.passed && flapper.x > p.x + p.width) {
+      if (!p.passed && flappers.every((f) => f.x > p.x + p.width)) {
         p.passed = true;
         score++;
         events.push({ type: "score", score });
       }
     }
 
-    if (glitch) for (const p of pipes) p.glitch = glitch(p, flapper);
+    if (glitch) for (const p of pipes) p.glitch = glitch(p, flappers[0]);
 
     return events;
   }
@@ -346,7 +364,7 @@ export function createSimulation(config: LevelConfig, seed: number): Simulation 
     get state(): SimState {
       return {
         tick,
-        flappers: [{ ...flapper }],
+        flappers: flappers.map((f) => ({ ...f })),
         pipes: pipes.map((p) => ({ ...p, glitch: { ...p.glitch } })),
         scrollSpeed: alive ? scrollSpeed() : 0,
         wind: alive ? wind.state : { current: null, upcoming: null },

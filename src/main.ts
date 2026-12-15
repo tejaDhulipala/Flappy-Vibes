@@ -27,18 +27,31 @@ let level: LevelNumber = parseLevel(new URLSearchParams(location.search).get("le
 let sim: Simulation;
 let phase: Overlay;
 let overFor = 0;
-let flapQueued = false;
+/** Flaps waiting for the next step, by flapper index. */
+let flapsQueued: boolean[] = [];
 
 function newRun(): void {
   sim = createSimulation(levelConfig(level), (Math.random() * 2 ** 32) >>> 0);
   phase = "ready";
-  flapQueued = false;
+  flapsQueued = [];
 }
 
-function flap(): void {
+function flap(flapper: number): void {
   if (phase === "over") return;
   phase = "playing";
-  flapQueued = true;
+  flapsQueued[flapper] = true;
+}
+
+/**
+ * Which flapper a flap input controls, or undefined if it controls none.
+ * One flapper: Space, ↑ and click all flap it. L5: Space is Claude (0),
+ * ↑ is GPT (1), and a click flaps neither.
+ */
+function flapperFor(input: "Space" | "ArrowUp" | "click"): number | undefined {
+  if (levelConfig(level).flapperCount === 1) return 0;
+  if (input === "Space") return 0;
+  if (input === "ArrowUp") return 1;
+  return undefined;
 }
 
 window.addEventListener("keydown", (e) => {
@@ -55,11 +68,14 @@ window.addEventListener("keydown", (e) => {
     if (e.code === "Space" && overFor >= RETRY_DELAY) newRun();
     return;
   }
-  flap();
+  const flapper = flapperFor(e.code);
+  if (flapper !== undefined) flap(flapper);
 });
 
 window.addEventListener("mousedown", (e) => {
-  if (e.button === 0) flap();
+  if (e.button !== 0) return;
+  const flapper = flapperFor("click");
+  if (flapper !== undefined) flap(flapper);
 });
 
 let last = performance.now();
@@ -72,8 +88,9 @@ function frame(now: number): void {
   while (accumulator >= FIXED_DT) {
     accumulator -= FIXED_DT;
     if (phase === "ready") continue;
-    const events = sim.step({ flaps: [flapQueued] });
-    flapQueued = false;
+    const events = sim.step({ flaps: flapsQueued });
+    flapsQueued = [];
+    renderer.notice(events, sim.state.tick);
     if (phase === "playing" && events.some((e) => e.type === "crash")) {
       phase = "over";
       overFor = 0;

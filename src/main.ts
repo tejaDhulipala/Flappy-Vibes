@@ -2,7 +2,7 @@
  * App shell: owns the fixed-timestep loop and wires input to the simulation.
  * Physics always advances in FIXED_DT steps, whatever the frame rate.
  */
-import { FIXED_DT, NORMAL_LEVEL } from "./sim/config";
+import { FIXED_DT, levelConfig, type LevelNumber } from "./sim/config";
 import { createSimulation, type Simulation } from "./sim/simulation";
 import { createRenderer, type Overlay } from "./render";
 
@@ -14,13 +14,23 @@ const RETRY_DELAY = 0.4;
 const screen = document.getElementById("screen") as HTMLCanvasElement;
 const renderer = createRenderer(screen);
 
+/**
+ * Temporary level switch until the real level select lands: `?level=N` in the
+ * URL picks the starting level, and keys 1–5 switch level and start a new run.
+ */
+function parseLevel(raw: string | null): LevelNumber | undefined {
+  const n = Number(raw);
+  return n >= 1 && n <= 5 && Number.isInteger(n) ? (n as LevelNumber) : undefined;
+}
+let level: LevelNumber = parseLevel(new URLSearchParams(location.search).get("level")) ?? 2;
+
 let sim: Simulation;
 let phase: Overlay;
 let overFor = 0;
 let flapQueued = false;
 
 function newRun(): void {
-  sim = createSimulation(NORMAL_LEVEL, (Math.random() * 2 ** 32) >>> 0);
+  sim = createSimulation(levelConfig(level), (Math.random() * 2 ** 32) >>> 0);
   phase = "ready";
   flapQueued = false;
 }
@@ -32,6 +42,12 @@ function flap(): void {
 }
 
 window.addEventListener("keydown", (e) => {
+  const picked = e.code.startsWith("Digit") ? parseLevel(e.code.slice(5)) : undefined;
+  if (picked) {
+    level = picked;
+    newRun();
+    return;
+  }
   if (e.code !== "Space" && e.code !== "ArrowUp") return;
   e.preventDefault();
   if (e.repeat) return;
@@ -65,7 +81,7 @@ function frame(now: number): void {
     if (phase === "over") overFor += FIXED_DT;
   }
 
-  renderer.draw(sim.state, phase);
+  renderer.draw(sim.state, phase, level);
   requestAnimationFrame(frame);
 }
 

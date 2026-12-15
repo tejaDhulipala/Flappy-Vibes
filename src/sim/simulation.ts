@@ -145,6 +145,10 @@ export function createSimulation(config: LevelConfig, seed: number): Simulation 
       events.push({ type: "flap", flapper: 0 });
     }
     fall(flapper);
+    if (config.ceilingStops && flapper.y < 0) {
+      flapper.y = 0;
+      flapper.vy = Math.max(flapper.vy, 0);
+    }
 
     for (const p of pipes) p.x -= config.scrollSpeed * FIXED_DT;
     refillPipes();
@@ -153,7 +157,8 @@ export function createSimulation(config: LevelConfig, seed: number): Simulation 
     if (pipes.some((p) => hitsPipe(flapper, p))) cause = "pipe";
     else if (flapper.y + flapper.height >= WORLD.floorY) {
       flapper.y = WORLD.floorY - flapper.height;
-      cause = "floor";
+      if (config.floorKills) cause = "floor";
+      else flapper.vy = 0;
     }
 
     if (cause) {

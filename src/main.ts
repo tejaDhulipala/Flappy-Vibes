@@ -7,6 +7,7 @@ import { FIXED_DT, levelConfig, type LevelNumber } from "./sim/config";
 import { createSimulation, type SimEvent, type Simulation } from "./sim/simulation";
 import { browserStorage, createProgressStore } from "./progress";
 import { createRenderer, inRect, SELECT_LAYOUT, type Overlay } from "./render";
+import { createAudio } from "./audio";
 
 /** Longest frame gap the loop will catch up on (e.g. after a tab switch). */
 const MAX_FRAME_TIME = 0.25;
@@ -14,10 +15,13 @@ const MAX_FRAME_TIME = 0.25;
 const RETRY_DELAY = 0.4;
 /** How long the unlock banner stays up, in seconds. */
 const BANNER_TIME = 2.5;
+/** How long the crash effects and tumble play before the game-over panel, in seconds. */
+const CRASH_TIME = 1.1;
 
 const screen = document.getElementById("screen") as HTMLCanvasElement;
 const renderer = createRenderer(screen);
 const store = createProgressStore(browserStorage());
+const audio = createAudio(store.progress.muted);
 
 type Screen =
   | { kind: "select"; cursor: LevelNumber; confirmingReset: boolean }
@@ -27,8 +31,10 @@ type Screen =
 let current: Screen = { kind: "select", cursor: 1, confirmingReset: false };
 let level: LevelNumber = 1;
 let sim: Simulation;
-/** Seconds since the crash, for the retry delay. */
+/** Seconds since the crash, for the crash effects and then the retry delay. */
 let overFor = 0;
+/** The game-over panel to show once the crash effects have played. */
+let pendingOver: Extract<Overlay, { kind: "over" }> | null = null;
 /** Flaps waiting for the next step, by flapper index. */
 let flapsQueued: boolean[] = [];
 /** Best score for the level when this run started, to spot a new best. */
@@ -61,22 +67,28 @@ function toMenu(): void {
   current = { kind: "select", cursor: level, confirmingReset: false };
 }
 
-/** Ends the run: saves it to progress and shows the game-over panel. */
+/**
+ * Ends the run: saves it to progress straight away, then lets the crash
+ * effects play before the game-over panel appears.
+ */
 function endRun(): void {
   const score = sim.state.score;
   const result = store.finishRun(level, score);
-  current = {
-    kind: "play",
-    overlay: {
-      kind: "over",
-      score,
-      best: result.best,
-      newBest: score > bestBefore,
-      unlocked: runUnlocked ?? result.unlocked,
-      badge: runBadge || result.badge,
-    },
+  pendingOver = {
+    kind: "over",
+    score,
+    best: result.best,
+    newBest: score > bestBefore,
+    unlocked: runUnlocked ?? result.unlocked,
+    badge: runBadge || result.badge,
   };
+  current = { kind: "play", overlay: { kind: "crashed" } };
   overFor = 0;
+}
+
+function toggleMute(): void {
+  audio.muted = !audio.muted;
+  store.setMuted(audio.muted);
 }
 
 /**
@@ -168,6 +180,8 @@ function playKey(code: string, overlay: Overlay): void {
       if (code === "Escape" || code === "KeyP") resume();
       else if (code === "KeyQ") quitRun();
       return;
+    case "crashed":
+      return;
     case "over":
       if (code === "Space" && overFor >= RETRY_DELAY) newRun();
       else if (code === "Escape") toMenu();
@@ -182,6 +196,11 @@ function playKey(code: string, overlay: Overlay): void {
 window.addEventListener("keydown", (e) => {
   if (e.code === "Space" || e.code === "ArrowUp" || e.code === "ArrowDown") e.preventDefault();
   if (e.repeat) return;
+  audio.wake();
+  if (e.code === "KeyM") {
+    toggleMute();
+    return;
+  }
   if (current.kind === "select") selectKey(e.code, current);
   else playKey(e.code, current.overlay);
 });
@@ -195,6 +214,7 @@ window.addEventListener("mousemove", (e) => {
 
 window.addEventListener("mousedown", (e) => {
   if (e.button !== 0) return;
+  audio.wake();
   if (current.kind === "play") {
     const flapper = flapperFor("click");
     if (flapper !== undefined) flap(flapper);
@@ -209,6 +229,10 @@ window.addEventListener("mousedown", (e) => {
   }
   if (inRect(SELECT_LAYOUT.reset, x, y)) {
     s.confirmingReset = true;
+    return;
+  }
+  if (inRect(SELECT_LAYOUT.mute, x, y)) {
+    toggleMute();
     return;
   }
   const clicked = LEVEL_NUMBERS.find((n) => inRect(SELECT_LAYOUT.door(n), x, y));
@@ -234,8 +258,17 @@ function resetClock(): void {
 
 function handle(events: readonly SimEvent[]): void {
   for (const e of events) {
-    if (e.type === "unlock") onUnlock();
-    if (e.type === "crash" && current.kind === "play" && current.overlay.kind === "playing") endRun();
+    if (e.type === "flap") audio.flap(e.flapper);
+    if (e.type === "score") audio.score();
+    if (e.type === "unlock") {
+      audio.unlock();
+      onUnlock();
+    }
+    // In L5 both flappers can crash in one step; the run ends once.
+    if (e.type === "crash" && current.kind === "play" && current.overlay.kind === "playing") {
+      audio.crash();
+      endRun();
+    }
   }
 }
 
@@ -252,7 +285,14 @@ function frame(now: number): void {
     flapsQueued = [];
     renderer.notice(events, sim.state);
     handle(events);
-    if (current.overlay.kind === "over") overFor += FIXED_DT;
+    if (current.overlay.kind === "crashed") {
+      overFor += FIXED_DT;
+      if (overFor >= CRASH_TIME && pendingOver) {
+        current = { kind: "play", overlay: pendingOver };
+        pendingOver = null;
+        overFor = 0;
+      }
+    } else if (current.overlay.kind === "over") overFor += FIXED_DT;
     if (bannerLeft > 0) {
       bannerLeft -= FIXED_DT;
       if (bannerLeft <= 0) banner = null;
@@ -264,9 +304,10 @@ function frame(now: number): void {
       progress: store.progress,
       cursor: current.cursor,
       confirmingReset: current.confirmingReset,
+      muted: audio.muted,
     });
   } else {
-    renderer.draw(sim.state, current.overlay, level, banner);
+    renderer.draw(sim.state, current.overlay, level, banner, audio.muted);
   }
   requestAnimationFrame(frame);
 }

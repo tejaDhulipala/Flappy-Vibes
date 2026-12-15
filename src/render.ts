@@ -14,6 +14,7 @@ import {
   claudeSprites,
   gptSprite,
   type ClaudePose,
+  type Sprite,
 } from "./art";
 import { createBackground } from "./background";
 import { drawPipe, lightPipeEdges } from "./pipes";
@@ -57,10 +58,28 @@ const MAX_ASTERISKS = 160;
 const FULL_SOCK_STRENGTH = 75;
 const SMOG_STREAKS = 14;
 
+/** Crash effects, in steps: screen shake, white flash, and one quarter turn of the tumble. */
+const SHAKE_STEPS = 22;
+const SHAKE_PX = 4;
+const FLASH_STEPS = 14;
+const TUMBLE_STEP = 4;
+const SPARK_COUNT = 26;
+const DEBRIS_COUNT = 12;
+const PARTICLE_GRAVITY = 420;
+
+/** How long the score pops after each point, in steps, and how much bigger it gets. */
+const POP_STEPS = 12;
+const POP_GROWTH = 10;
+
+/** How long the unlock siren sweeps, in steps. */
+const SIREN_STEPS = 150;
+
 /** What is shown over the game while a level is on screen. */
 export type Overlay =
   | { kind: "ready" }
   | { kind: "playing" }
+  /** The run just ended: crash effects play out before the game-over panel. */
+  | { kind: "crashed" }
   | { kind: "paused" }
   | {
       kind: "over";
@@ -80,6 +99,7 @@ export interface SelectView {
   cursor: LevelNumber;
   /** Whether the reset-progress confirmation is up. */
   confirmingReset: boolean;
+  muted: boolean;
 }
 
 /** A clickable area on the level-select screen, in low-res world pixels. */
@@ -93,7 +113,8 @@ export interface Rect {
 /** Where everything clickable sits on the level-select screen. */
 export const SELECT_LAYOUT = {
   door: (level: LevelNumber): Rect => ({ x: 24, y: 54 + (level - 1) * 48, w: 192, h: 40 }),
-  reset: { x: 70, y: 304, w: 100, h: 16 } as Rect,
+  reset: { x: 20, y: 304, w: 96, h: 16 } as Rect,
+  mute: { x: 124, y: 304, w: 96, h: 16 } as Rect,
   confirmYes: { x: 50, y: 196, w: 60, h: 18 } as Rect,
   confirmNo: { x: 130, y: 196, w: 60, h: 18 } as Rect,
 };
@@ -111,7 +132,7 @@ export interface Renderer {
    * Draws a level being played. `banner` is a terminal-style message shown
    * across the play area, such as a new unlock, or null for none.
    */
-  draw(state: SimState, overlay: Overlay, level: LevelNumber, banner: string | null): void;
+  draw(state: SimState, overlay: Overlay, level: LevelNumber, banner: string | null, muted: boolean): void;
   drawSelect(view: SelectView): void;
   /** Converts a point in the window to low-res world pixels. */
   toWorld(clientX: number, clientY: number): { x: number; y: number };
@@ -123,6 +144,20 @@ interface Asterisk {
   y: number;
   vy: number;
   landed: boolean;
+}
+
+/** A spark or a piece of debris thrown out by a crash. */
+interface Particle {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  /** Steps left to live. */
+  life: number;
+  size: number;
+  colour: string;
+  /** Debris bounces on the floor and lingers; sparks burn out. */
+  debris: boolean;
 }
 
 export function createRenderer(screen: HTMLCanvasElement): Renderer {
@@ -143,12 +178,63 @@ export function createRenderer(screen: HTMLCanvasElement): Renderer {
   /** How far the world has scrolled this run, px, for the floor and parallax. */
   let scroll = 0;
   let asterisks: Asterisk[] = [];
+  /** Tick of the crash, the last point and the unlock, for timed effects. */
+  let crashTick = -Infinity;
+  let scoreTick = -Infinity;
+  let sirenTick = -Infinity;
+  /** Last tick a wreck was still falling, so it stops turning once it lands. */
+  let tumbleEnd = 0;
+  let particles: Particle[] = [];
 
   function resetRun(): void {
     claudeFlapTick = -Infinity;
     gptFlapTick = -Infinity;
     scroll = 0;
     asterisks = [];
+    crashTick = -Infinity;
+    scoreTick = -Infinity;
+    sirenTick = -Infinity;
+    particles = [];
+  }
+
+  /** A burst of orange sparks and pixel debris from the wreck. */
+  function burst(f: FlapperState, flapper: number): void {
+    const cx = f.x + f.width / 2;
+    const cy = f.y + f.height / 2;
+    const body = flapper === 1 ? [PALETTE.gpt, PALETTE.gptShade] : [PALETTE.claude, PALETTE.claudeShade];
+    for (let i = 0; i < SPARK_COUNT + DEBRIS_COUNT; i++) {
+      const debris = i >= SPARK_COUNT;
+      const angle = Math.random() * Math.PI * 2;
+      const speed = debris ? 40 + Math.random() * 70 : 70 + Math.random() * 130;
+      const sparkColours = [PALETTE.spark, PALETTE.sparkHot, PALETTE.claude, PALETTE.rust4];
+      particles.push({
+        x: cx,
+        y: cy,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed - (debris ? 60 : 30),
+        life: debris ? 120 + Math.floor(Math.random() * 60) : 14 + Math.floor(Math.random() * 18),
+        size: debris ? 2 + Math.floor(Math.random() * 2) : 1,
+        colour: debris
+          ? [...body, PALETTE.rust3, PALETTE.smog3][Math.floor(Math.random() * 4)]
+          : sparkColours[Math.floor(Math.random() * sparkColours.length)],
+        debris,
+      });
+    }
+  }
+
+  function moveParticles(): void {
+    for (const p of particles) {
+      p.life--;
+      p.vy += PARTICLE_GRAVITY * FIXED_DT * (p.debris ? 1 : 0.5);
+      p.x += p.vx * FIXED_DT;
+      p.y += p.vy * FIXED_DT;
+      if (p.debris && p.y + p.size >= WORLD.floorY) {
+        p.y = WORLD.floorY - p.size;
+        p.vy = Math.abs(p.vy) > 30 ? -p.vy * 0.35 : 0;
+        p.vx *= 0.6;
+      }
+    }
+    particles = particles.filter((p) => p.life > 0);
   }
 
   /** Where a falling asterisk at `x` comes to rest: on the floor or on top of the stack below it. */
@@ -181,7 +267,16 @@ export function createRenderer(screen: HTMLCanvasElement): Renderer {
     const scrollStep = state.scrollSpeed * FIXED_DT;
     scroll += scrollStep;
     moveAsterisks(scrollStep);
+    moveParticles();
     for (const e of events) {
+      if (e.type === "score") scoreTick = state.tick;
+      if (e.type === "unlock") sirenTick = state.tick;
+      if (e.type === "crash") {
+        // In L5 both flappers can crash in the same step; the shake starts once.
+        crashTick = state.tick;
+        tumbleEnd = state.tick;
+        burst(state.flappers[e.flapper], e.flapper);
+      }
       if (e.type !== "flap") continue;
       if (e.flapper === 1) gptFlapTick = state.tick;
       if (e.flapper !== 0) continue;
@@ -310,13 +405,98 @@ export function createRenderer(screen: HTMLCanvasElement): Renderer {
     return "idle";
   }
 
-  /** Claude never tilts; only its legs kick. */
-  function drawClaude(f: FlapperState, tick: number): void {
-    g.drawImage(claude[claudePose(tick)], Math.round(f.x), Math.round(f.y));
+  /**
+   * Draws a flapper's sprite. A wreck tumbles in quarter turns, which keep
+   * its pixels sharp, until it lands on the floor.
+   */
+  function drawFlapper(sprite: Sprite, f: FlapperState, x: number, tick: number): void {
+    if (f.alive || crashTick === -Infinity) {
+      g.drawImage(sprite, Math.round(x), Math.round(f.y));
+      return;
+    }
+    const landed = f.y + f.height >= WORLD.floorY;
+    if (!landed) tumbleEnd = tick;
+    const turns = Math.floor((tumbleEnd - crashTick) / TUMBLE_STEP) + 1;
+    g.save();
+    g.translate(Math.round(x + sprite.width / 2), Math.round(f.y + f.height / 2));
+    g.rotate((turns % 4) * (Math.PI / 2));
+    g.drawImage(sprite, -Math.floor(sprite.width / 2), -Math.floor(sprite.height / 2));
+    g.restore();
   }
 
-  function drawGpt(f: FlapperState): void {
-    g.drawImage(gpt, Math.round(f.x + (f.width - gpt.width) / 2), Math.round(f.y));
+  /** Claude never tilts in flight; only its legs kick. */
+  function drawClaude(f: FlapperState, tick: number): void {
+    drawFlapper(f.alive ? claude[claudePose(tick)] : claude.idle, f, f.x, tick);
+  }
+
+  function drawGpt(f: FlapperState, tick: number): void {
+    drawFlapper(gpt, f, f.x + (f.width - gpt.width) / 2, tick);
+  }
+
+  function drawParticles(): void {
+    for (const p of particles) {
+      g.fillStyle = p.colour;
+      g.fillRect(Math.round(p.x), Math.round(p.y), p.size, p.size);
+    }
+  }
+
+  /** The score at the top, popping bigger for a moment after each point. */
+  function drawScore(state: SimState): void {
+    const age = state.tick - scoreTick;
+    const pop = age >= 0 && age < POP_STEPS ? Math.round(POP_GROWTH * (1 - age / POP_STEPS)) : 0;
+    text(String(state.score), 12 - Math.round(pop / 2), 24 + pop);
+  }
+
+  /**
+   * The unlock siren: a red beam from a rooftop lamp sweeping back and forth
+   * across the screen, with the whole scene pulsing red.
+   */
+  function drawSiren(tick: number): void {
+    const age = tick - sirenTick;
+    if (age < 0 || age >= SIREN_STEPS) return;
+    const fade = age < SIREN_STEPS - 30 ? 1 : (SIREN_STEPS - age) / 30;
+    g.globalAlpha = fade;
+    g.fillStyle = `rgba(200, 48, 42, ${0.08 + 0.08 * Math.sin(age * 0.35)})`;
+    g.fillRect(0, 0, WORLD.width, WORLD.height);
+    const lampX = WORLD.width / 2;
+    const lampY = 0;
+    const angle = Math.PI / 2 + Math.sin(age * 0.09) * 1.1;
+    const spread = 0.22;
+    const reach = WORLD.height * 1.4;
+    g.fillStyle = "rgba(255, 60, 40, 0.28)";
+    g.beginPath();
+    g.moveTo(lampX, lampY);
+    g.lineTo(lampX + Math.cos(angle - spread) * reach, lampY + Math.sin(angle - spread) * reach);
+    g.lineTo(lampX + Math.cos(angle + spread) * reach, lampY + Math.sin(angle + spread) * reach);
+    g.closePath();
+    g.fill();
+    // The lamp itself, blinking.
+    g.fillStyle = PALETTE.soot;
+    g.fillRect(lampX - 7, 0, 14, 5);
+    g.fillStyle = Math.floor(age / 6) % 2 === 0 ? PALETTE.warning : PALETTE.warningDim;
+    g.fillRect(lampX - 5, 0, 10, 4);
+    g.fillStyle = PALETTE.white;
+    g.fillRect(lampX - 2, 1, 2, 1);
+    g.globalAlpha = 1;
+  }
+
+  /** The white crash flash, fading out. */
+  function drawFlash(tick: number): void {
+    const age = tick - crashTick;
+    if (age < 0 || age >= FLASH_STEPS) return;
+    g.fillStyle = `rgba(255, 255, 255, ${0.85 * (1 - age / FLASH_STEPS)})`;
+    g.fillRect(0, 0, WORLD.width, WORLD.height);
+  }
+
+  /** Whole-pixel screen shake after a crash, dying away. */
+  function shakeOffset(tick: number): { x: number; y: number } {
+    const age = tick - crashTick;
+    if (age < 0 || age >= SHAKE_STEPS) return { x: 0, y: 0 };
+    const size = SHAKE_PX * (1 - age / SHAKE_STEPS);
+    return {
+      x: Math.round((Math.random() * 2 - 1) * size),
+      y: Math.round((Math.random() * 2 - 1) * size),
+    };
   }
 
   /**
@@ -356,7 +536,7 @@ export function createRenderer(screen: HTMLCanvasElement): Renderer {
     for (const a of asterisks) g.drawImage(asterisk, Math.round(a.x), Math.round(a.y));
   }
 
-  function draw(state: SimState, overlay: Overlay, level: LevelNumber, banner: string | null): void {
+  function draw(state: SimState, overlay: Overlay, level: LevelNumber, banner: string | null, muted: boolean): void {
     if (state.tick === 0) resetRun();
     const t = performance.now() / 1000;
 
@@ -370,9 +550,10 @@ export function createRenderer(screen: HTMLCanvasElement): Renderer {
     // GPT first, so Claude is drawn on top where they overlap.
     if (state.flappers[1]) {
       lightCone(state.flappers[1], state);
-      drawGpt(state.flappers[1]);
+      drawGpt(state.flappers[1], state.tick);
     }
     drawClaude(state.flappers[0], state.tick);
+    drawParticles();
 
     const { current, upcoming } = state.wind;
     if (current) smogStreaks(current.direction, current.strength, state.tick);
@@ -380,11 +561,15 @@ export function createRenderer(screen: HTMLCanvasElement): Renderer {
     const sock = current ?? upcoming;
     if (sock) windsock(sock.direction, sock.strength, state.tick);
 
-    text(String(state.score), 12, 24);
+    drawSiren(state.tick);
+    drawFlash(state.tick);
+    drawScore(state);
     if (banner) {
       panel({ x: 20, y: 52, w: 200, h: 20 });
-      text(`> ${banner}`, 58, 9, WORLD.width / 2, COLOURS.code);
+      const cursor = Math.floor(performance.now() / 400) % 2 === 0 ? "_" : " ";
+      text(`> ${banner}${cursor}`, 58, 9, WORLD.width / 2, COLOURS.code);
     }
+    if (muted) text("MUTED", 4, 7, 20, COLOURS.dim);
 
     switch (overlay.kind) {
       case "ready":
@@ -393,10 +578,11 @@ export function createRenderer(screen: HTMLCanvasElement): Renderer {
         text("ESC: MENU", 226, 8);
         break;
       case "paused":
-        panel({ x: 40, y: 130, w: 160, h: 70 });
+        panel({ x: 40, y: 130, w: 160, h: 76 });
         text("PAUSED", 140, 16);
-        text("ESC / P: RESUME", 166, 8);
-        text("Q: QUIT TO MENU", 180, 8);
+        text("ESC / P: RESUME", 160, 8);
+        text("Q: QUIT TO MENU", 174, 8);
+        text(muted ? "M: UNMUTE" : "M: MUTE", 188, 8);
         break;
       case "over": {
         panel({ x: 24, y: 110, w: 192, h: 128 });
@@ -409,10 +595,11 @@ export function createRenderer(screen: HTMLCanvasElement): Renderer {
         break;
       }
       case "playing":
+      case "crashed":
         break;
     }
 
-    present();
+    present(shakeOffset(state.tick));
   }
 
   function drawDoor(level: LevelNumber, view: SelectView): void {
@@ -458,6 +645,7 @@ export function createRenderer(screen: HTMLCanvasElement): Renderer {
     text("UP/DOWN + ENTER, 1-5 OR CLICK", 36, 7, WORLD.width / 2, COLOURS.dim);
     for (const n of [1, 2, 3, 4, 5] as const) drawDoor(n, view);
     button(SELECT_LAYOUT.reset, "R: RESET");
+    button(SELECT_LAYOUT.mute, view.muted ? "M: UNMUTE" : "M: MUTE");
     if (view.confirmingReset) {
       panel({ x: 30, y: 140, w: 180, h: 84 });
       text("RESET ALL PROGRESS?", 152, 10, WORLD.width / 2, COLOURS.lock);
@@ -468,8 +656,14 @@ export function createRenderer(screen: HTMLCanvasElement): Renderer {
     present();
   }
 
-  function present(): void {
-    out.drawImage(low, 0, 0, screen.width, screen.height);
+  /** Scales the low-res frame up to the screen, shifted by `shake` world pixels. */
+  function present(shake = { x: 0, y: 0 }): void {
+    const scale = screen.width / WORLD.width;
+    if (shake.x !== 0 || shake.y !== 0) {
+      out.fillStyle = PALETTE.soot;
+      out.fillRect(0, 0, screen.width, screen.height);
+    }
+    out.drawImage(low, shake.x * scale, shake.y * scale, screen.width, screen.height);
   }
 
   function toWorld(clientX: number, clientY: number): { x: number; y: number } {

@@ -1,0 +1,192 @@
+/**
+ * The simulation: all game rules, with no DOM or canvas.
+ *
+ * Create it from a level config and a seed, then advance it one fixed
+ * timestep (FIXED_DT) at a time with that step's flap inputs. Each step
+ * returns the events that happened during it; `state` is a read-only
+ * snapshot of the world.
+ */
+import { FIXED_DT, WORLD, type LevelConfig } from "./config";
+import { createRng } from "./rng";
+
+export interface FlapperState {
+  /** Left edge of the hitbox. */
+  x: number;
+  /** Top edge of the hitbox. Negative while above the screen. */
+  y: number;
+  /** Vertical speed, px/s; positive is downward. */
+  vy: number;
+  width: number;
+  height: number;
+  alive: boolean;
+}
+
+/** A pipe pair. The top pipe reaches up forever; the bottom pipe reaches the floor. */
+export interface PipeState {
+  id: number;
+  /** Left edge. */
+  x: number;
+  width: number;
+  /** Bottom edge of the top pipe. */
+  gapTop: number;
+  /** Top edge of the bottom pipe. */
+  gapBottom: number;
+  /** Whether the flapper has passed this pair and scored for it. */
+  passed: boolean;
+}
+
+export interface SimState {
+  /** Number of steps taken so far. */
+  tick: number;
+  flappers: readonly FlapperState[];
+  pipes: readonly PipeState[];
+  /** Current scroll speed, px/s. */
+  scrollSpeed: number;
+  score: number;
+  /** False once the run has ended. */
+  alive: boolean;
+}
+
+export type CrashCause = "pipe" | "floor";
+
+export type SimEvent =
+  | { type: "flap"; flapper: number }
+  | { type: "score"; score: number }
+  | { type: "crash"; flapper: number; cause: CrashCause };
+
+/** Inputs for one step: whether each flapper flaps, by index. */
+export interface StepInput {
+  flaps: readonly boolean[];
+}
+
+export interface Simulation {
+  /** Advances the world by one FIXED_DT and returns what happened. */
+  step(input: StepInput): SimEvent[];
+  /** A copy of the current world; changing it does not affect the simulation. */
+  readonly state: SimState;
+}
+
+const FLAPPER_X = 60;
+const FLAPPER_WIDTH = 16;
+const FLAPPER_HEIGHT = 12;
+const FLAPPER_START_Y = 150;
+/** Distance past the right edge of the screen where the first pipe appears. */
+const FIRST_PIPE_OFFSET = 60;
+
+export function createSimulation(config: LevelConfig, seed: number): Simulation {
+  const random = createRng(seed);
+
+  const minCentre = config.gapMargin + config.gapSize / 2;
+  const maxCentre = WORLD.floorY - config.gapMargin - config.gapSize / 2;
+
+  const flapper: FlapperState = {
+    x: FLAPPER_X,
+    y: FLAPPER_START_Y,
+    vy: 0,
+    width: FLAPPER_WIDTH,
+    height: FLAPPER_HEIGHT,
+    alive: true,
+  };
+  const pipes: PipeState[] = [];
+  let nextPipeId = 0;
+  let lastCentre: number | undefined;
+  let tick = 0;
+  let score = 0;
+  let alive = true;
+
+  function spawnPipe(x: number): void {
+    const lo = lastCentre === undefined ? minCentre : Math.max(minCentre, lastCentre - config.maxGapShift);
+    const hi = lastCentre === undefined ? maxCentre : Math.min(maxCentre, lastCentre + config.maxGapShift);
+    const centre = lo + random() * (hi - lo);
+    lastCentre = centre;
+    pipes.push({
+      id: nextPipeId++,
+      x,
+      width: config.pipeWidth,
+      gapTop: centre - config.gapSize / 2,
+      gapBottom: centre + config.gapSize / 2,
+      passed: false,
+    });
+  }
+
+  /** Keeps one pipe pair waiting just off the right edge, and drops pairs gone off the left. */
+  function refillPipes(): void {
+    if (pipes.length === 0) spawnPipe(WORLD.width + FIRST_PIPE_OFFSET);
+    while (pipes[pipes.length - 1].x < WORLD.width) {
+      spawnPipe(pipes[pipes.length - 1].x + config.pipeSpacing);
+    }
+    while (pipes.length > 0 && pipes[0].x + pipes[0].width < 0) pipes.shift();
+  }
+
+  function hitsPipe(f: FlapperState, p: PipeState): boolean {
+    const overlapsX = f.x + f.width > p.x && f.x < p.x + p.width;
+    const outsideGap = f.y < p.gapTop || f.y + f.height > p.gapBottom;
+    return overlapsX && outsideGap;
+  }
+
+  function fall(f: FlapperState): void {
+    f.vy = Math.min(f.vy + config.gravity * FIXED_DT, config.maxFallSpeed);
+    f.y += f.vy * FIXED_DT;
+  }
+
+  function step(input: StepInput): SimEvent[] {
+    tick++;
+    if (!alive) {
+      // The world has stopped; the wreck drops to the floor.
+      fall(flapper);
+      flapper.y = Math.min(flapper.y, WORLD.floorY - flapper.height);
+      return [];
+    }
+
+    const events: SimEvent[] = [];
+
+    if (input.flaps[0]) {
+      flapper.vy = -config.flapStrength;
+      events.push({ type: "flap", flapper: 0 });
+    }
+    fall(flapper);
+
+    for (const p of pipes) p.x -= config.scrollSpeed * FIXED_DT;
+    refillPipes();
+
+    let cause: CrashCause | undefined;
+    if (pipes.some((p) => hitsPipe(flapper, p))) cause = "pipe";
+    else if (flapper.y + flapper.height >= WORLD.floorY) {
+      flapper.y = WORLD.floorY - flapper.height;
+      cause = "floor";
+    }
+
+    if (cause) {
+      flapper.alive = false;
+      alive = false;
+      events.push({ type: "crash", flapper: 0, cause });
+      return events;
+    }
+
+    for (const p of pipes) {
+      if (!p.passed && flapper.x > p.x + p.width) {
+        p.passed = true;
+        score++;
+        events.push({ type: "score", score });
+      }
+    }
+
+    return events;
+  }
+
+  refillPipes();
+
+  return {
+    step,
+    get state(): SimState {
+      return {
+        tick,
+        flappers: [{ ...flapper }],
+        pipes: pipes.map((p) => ({ ...p })),
+        scrollSpeed: alive ? config.scrollSpeed : 0,
+        score,
+        alive,
+      };
+    },
+  };
+}

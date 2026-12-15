@@ -6,7 +6,7 @@
  * returns the events that happened during it; `state` is a read-only
  * snapshot of the world.
  */
-import { FIXED_DT, WORLD, type LevelConfig, type Range, type WindTwist } from "./config";
+import { FIXED_DT, WORLD, type GlitchTwist, type LevelConfig, type Range, type WindTwist } from "./config";
 import { createRng } from "./rng";
 
 export interface FlapperState {
@@ -21,7 +21,26 @@ export interface FlapperState {
   alive: boolean;
 }
 
-/** A pipe pair. The top pipe reaches up forever; the bottom pipe reaches the floor. */
+/**
+ * How a pipe pair is drawn in L4. Purely visual: collisions never use it.
+ * Outside L4 it is always intensity 0, no offset, visible.
+ */
+export interface PipeGlitch {
+  /** 0 (calm) to 1 (full glitch); falls as the pipe nears the flapper. */
+  intensity: number;
+  /** Whole-pixel display offset from the true position. */
+  offsetX: number;
+  offsetY: number;
+  /** False while the pipe has flickered out of view this step. */
+  visible: boolean;
+}
+
+const NO_GLITCH: PipeGlitch = { intensity: 0, offsetX: 0, offsetY: 0, visible: true };
+
+/**
+ * A pipe pair. The top pipe reaches up forever; the bottom pipe reaches the floor.
+ * `x`, `width`, `gapTop` and `gapBottom` are the true hitbox.
+ */
 export interface PipeState {
   id: number;
   /** Left edge. */
@@ -33,6 +52,8 @@ export interface PipeState {
   gapBottom: number;
   /** Whether the flapper has passed this pair and scored for it. */
   passed: boolean;
+  /** Visual-only glitch for this step, separate from the hitbox. */
+  glitch: PipeGlitch;
 }
 
 export type WindDirection = "head" | "tail";
@@ -181,10 +202,32 @@ const NO_WIND = {
   },
 };
 
+/**
+ * The glitch twist: picks a visual-only display offset and flicker for each
+ * pipe, scaled by how far the pipe is from the flapper. It never touches hitboxes.
+ */
+function createGlitch(twist: GlitchTwist, random: () => number) {
+  const span = twist.fullDistance - twist.calmDistance;
+  return (p: PipeState, f: FlapperState): PipeGlitch => {
+    const distance = Math.max(0, p.x - (f.x + f.width), f.x - (p.x + p.width));
+    const intensity = Math.min(1, Math.max(0, (distance - twist.calmDistance) / span));
+    if (intensity === 0) return { ...NO_GLITCH };
+    const jitter = (max: number) => Math.round((random() * 2 - 1) * max * intensity);
+    return {
+      intensity,
+      offsetX: jitter(twist.maxJitterX),
+      offsetY: jitter(twist.maxJitterY),
+      visible: random() >= twist.flickerChance * intensity,
+    };
+  };
+}
+
 export function createSimulation(config: LevelConfig, seed: number): Simulation {
   const random = createRng(seed);
   // The wind gets its own generator so gusts don't change the pipe layout.
   const wind = config.twist.kind === "wind" ? createWind(config.twist, createRng(seed ^ 0x5eed)) : NO_WIND;
+  // So does the glitch, so it can never change anything but how pipes look.
+  const glitch = config.twist.kind === "glitch" ? createGlitch(config.twist, createRng(seed ^ 0x611c)) : undefined;
 
   const minCentre = config.gapMargin + config.gapSize / 2;
   const maxCentre = WORLD.floorY - config.gapMargin - config.gapSize / 2;
@@ -216,6 +259,7 @@ export function createSimulation(config: LevelConfig, seed: number): Simulation 
       gapTop: centre - config.gapSize / 2,
       gapBottom: centre + config.gapSize / 2,
       passed: false,
+      glitch: { ...NO_GLITCH },
     });
   }
 
@@ -290,6 +334,8 @@ export function createSimulation(config: LevelConfig, seed: number): Simulation 
       }
     }
 
+    if (glitch) for (const p of pipes) p.glitch = glitch(p, flapper);
+
     return events;
   }
 
@@ -301,7 +347,7 @@ export function createSimulation(config: LevelConfig, seed: number): Simulation 
       return {
         tick,
         flappers: [{ ...flapper }],
-        pipes: pipes.map((p) => ({ ...p })),
+        pipes: pipes.map((p) => ({ ...p, glitch: { ...p.glitch } })),
         scrollSpeed: alive ? scrollSpeed() : 0,
         wind: alive ? wind.state : { current: null, upcoming: null },
         score,

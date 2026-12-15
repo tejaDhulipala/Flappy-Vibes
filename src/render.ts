@@ -3,7 +3,7 @@
  * snapshot and never changes it. Real art lands in the factory art pass.
  */
 import { WORLD } from "./sim/config";
-import type { SimState, WindDirection } from "./sim/simulation";
+import type { PipeState, SimState, WindDirection } from "./sim/simulation";
 
 const COLOURS = {
   sky: "#3a4440",
@@ -18,7 +18,12 @@ const COLOURS = {
   tailwind: "#4caf50",
   windPole: "#8a8f8c",
   smog: "rgba(150, 160, 150, 0.45)",
+  code: "#3cff6a",
+  codeDim: "#1f8a3a",
 };
+
+/** Size of one cell in the glitch code overlay, px. */
+const CODE_CELL = 4;
 
 /** Strength at which the windsock is drawn fully out, px/s. */
 const FULL_SOCK_STRENGTH = 75;
@@ -112,21 +117,52 @@ export function createRenderer(screen: HTMLCanvasElement): Renderer {
     }
   }
 
+  /** A cheap repeatable hash, so the code overlay is stable without storing state. */
+  const hash = (a: number, b: number, c: number) => {
+    let h = Math.imul(a, 374761393) ^ Math.imul(b, 668265263) ^ Math.imul(c, 2147483647);
+    h = Math.imul(h ^ (h >>> 13), 1274126177);
+    return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+  };
+
+  /**
+   * Green terminal code scrolling down over a glitching pipe: a grid of tiny
+   * glyph blocks, denser and brighter the stronger the glitch.
+   */
+  function codeOverlay(p: PipeState, x: number, top: number, bottom: number, tick: number): void {
+    const { intensity } = p.glitch;
+    const scroll = Math.floor(tick / 4);
+    for (let cy = 0; cy * CODE_CELL < WORLD.floorY; cy++) {
+      const y = cy * CODE_CELL;
+      if (y + CODE_CELL > top && y < bottom) continue;
+      for (let cx = 0; cx * CODE_CELL < p.width; cx++) {
+        const r = hash(p.id, cx, cy - scroll);
+        if (r > intensity * 0.6) continue;
+        g.fillStyle = hash(p.id, cx, tick >> 2) < 0.5 ? COLOURS.code : COLOURS.codeDim;
+        const w = r < intensity * 0.3 ? 3 : 2;
+        g.fillRect(x + cx * CODE_CELL, y + 1, w, 2);
+      }
+    }
+  }
+
+  function drawPipe(p: PipeState, tick: number): void {
+    if (!p.glitch.visible) return;
+    const x = Math.round(p.x) + p.glitch.offsetX;
+    const top = Math.round(p.gapTop) + p.glitch.offsetY;
+    const bottom = Math.round(p.gapBottom) + p.glitch.offsetY;
+    g.fillStyle = COLOURS.pipe;
+    g.fillRect(x, 0, p.width, top);
+    g.fillRect(x, bottom, p.width, WORLD.floorY - bottom);
+    g.fillStyle = COLOURS.pipeEdge;
+    g.fillRect(x - 2, top - 6, p.width + 4, 6);
+    g.fillRect(x - 2, bottom, p.width + 4, 6);
+    if (p.glitch.intensity > 0) codeOverlay(p, x, top, bottom, tick);
+  }
+
   function draw(state: SimState, overlay: Overlay, level: number): void {
     g.fillStyle = COLOURS.sky;
     g.fillRect(0, 0, WORLD.width, WORLD.height);
 
-    for (const p of state.pipes) {
-      const x = Math.round(p.x);
-      const top = Math.round(p.gapTop);
-      const bottom = Math.round(p.gapBottom);
-      g.fillStyle = COLOURS.pipe;
-      g.fillRect(x, 0, p.width, top);
-      g.fillRect(x, bottom, p.width, WORLD.floorY - bottom);
-      g.fillStyle = COLOURS.pipeEdge;
-      g.fillRect(x - 2, top - 6, p.width + 4, 6);
-      g.fillRect(x - 2, bottom, p.width + 4, 6);
-    }
+    for (const p of state.pipes) drawPipe(p, state.tick);
 
     g.fillStyle = COLOURS.floor;
     g.fillRect(0, WORLD.floorY, WORLD.width, WORLD.height - WORLD.floorY);

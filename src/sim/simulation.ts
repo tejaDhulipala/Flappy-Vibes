@@ -6,7 +6,7 @@
  * returns the events that happened during it; `state` is a read-only
  * snapshot of the world.
  */
-import { FIXED_DT, WORLD, type LevelConfig } from "./config";
+import { FIXED_DT, WORLD, type LevelConfig, type Range, type WindTwist } from "./config";
 import { createRng } from "./rng";
 
 export interface FlapperState {
@@ -35,13 +35,39 @@ export interface PipeState {
   passed: boolean;
 }
 
+export type WindDirection = "head" | "tail";
+
+/** A gust blowing right now. */
+export interface CurrentGust {
+  direction: WindDirection;
+  /** How much the gust changes the scroll speed, px/s. */
+  strength: number;
+  /** Seconds until the gust ends. */
+  timeLeft: number;
+}
+
+/** The next gust, once its warning has been announced. */
+export interface UpcomingGust {
+  direction: WindDirection;
+  strength: number;
+  /** Seconds until the gust starts. */
+  startsIn: number;
+}
+
+/** Wind in L3. Both are always null in levels without wind. */
+export interface WindState {
+  current: CurrentGust | null;
+  upcoming: UpcomingGust | null;
+}
+
 export interface SimState {
   /** Number of steps taken so far. */
   tick: number;
   flappers: readonly FlapperState[];
   pipes: readonly PipeState[];
-  /** Current scroll speed, px/s. */
+  /** Current scroll speed, px/s, after wind. Never negative; 0 once the run ends. */
   scrollSpeed: number;
+  wind: WindState;
   score: number;
   /** False once the run has ended. */
   alive: boolean;
@@ -52,7 +78,10 @@ export type CrashCause = "pipe" | "floor";
 export type SimEvent =
   | { type: "flap"; flapper: number }
   | { type: "score"; score: number }
-  | { type: "crash"; flapper: number; cause: CrashCause };
+  | { type: "crash"; flapper: number; cause: CrashCause }
+  | { type: "gustWarning"; direction: WindDirection; strength: number; startsIn: number }
+  | { type: "gustStart"; direction: WindDirection; strength: number }
+  | { type: "gustEnd"; direction: WindDirection };
 
 /** Inputs for one step: whether each flapper flaps, by index. */
 export interface StepInput {
@@ -73,8 +102,89 @@ const FLAPPER_START_Y = 150;
 /** Distance past the right edge of the screen where the first pipe appears. */
 const FIRST_PIPE_OFFSET = 60;
 
+/** A gust on the schedule, timed in ticks. */
+interface ScheduledGust {
+  direction: WindDirection;
+  strength: number;
+  warnTick: number;
+  startTick: number;
+  endTick: number;
+}
+
+const toTicks = (seconds: number) => Math.round(seconds / FIXED_DT);
+
+/**
+ * The wind twist: schedules gusts from the seeded random generator, announces
+ * each one `warningTime` ahead and reports how much it changes the scroll speed.
+ */
+function createWind(twist: WindTwist, random: () => number) {
+  const pick = ([min, max]: Range) => min + random() * (max - min);
+  const warningTicks = toTicks(twist.warningTime);
+
+  function schedule(after: number): ScheduledGust {
+    // Calm always lasts at least the warning time, so warnings never come in the past.
+    const startTick = after + Math.max(toTicks(pick(twist.calmTime)), warningTicks + 1);
+    const direction: WindDirection = random() < 0.5 ? "head" : "tail";
+    const strength = Math.round(
+      pick(direction === "head" ? twist.headwindStrength : twist.tailwindStrength),
+    );
+    return {
+      direction,
+      strength,
+      warnTick: startTick - warningTicks,
+      startTick,
+      endTick: startTick + toTicks(pick(twist.gustDuration)),
+    };
+  }
+
+  let gust = schedule(0);
+  let tick = 0;
+
+  return {
+    /** Advances the wind to `now` and returns any gust events. */
+    advance(now: number): SimEvent[] {
+      tick = now;
+      const { direction, strength } = gust;
+      if (now === gust.warnTick) {
+        return [{ type: "gustWarning", direction, strength, startsIn: (gust.startTick - now) * FIXED_DT }];
+      }
+      if (now === gust.startTick) return [{ type: "gustStart", direction, strength }];
+      if (now === gust.endTick) {
+        gust = schedule(now);
+        return [{ type: "gustEnd", direction }];
+      }
+      return [];
+    },
+    /** Change to the scroll speed right now, px/s. */
+    get speedChange(): number {
+      if (tick < gust.startTick) return 0;
+      return gust.direction === "head" ? -gust.strength : gust.strength;
+    },
+    get state(): WindState {
+      const { direction, strength } = gust;
+      if (tick >= gust.startTick) {
+        return { current: { direction, strength, timeLeft: (gust.endTick - tick) * FIXED_DT }, upcoming: null };
+      }
+      if (tick >= gust.warnTick) {
+        return { current: null, upcoming: { direction, strength, startsIn: (gust.startTick - tick) * FIXED_DT } };
+      }
+      return { current: null, upcoming: null };
+    },
+  };
+}
+
+const NO_WIND = {
+  advance: (_now: number): SimEvent[] => [],
+  speedChange: 0,
+  get state(): WindState {
+    return { current: null, upcoming: null };
+  },
+};
+
 export function createSimulation(config: LevelConfig, seed: number): Simulation {
   const random = createRng(seed);
+  // The wind gets its own generator so gusts don't change the pipe layout.
+  const wind = config.twist.kind === "wind" ? createWind(config.twist, createRng(seed ^ 0x5eed)) : NO_WIND;
 
   const minCentre = config.gapMargin + config.gapSize / 2;
   const maxCentre = WORLD.floorY - config.gapMargin - config.gapSize / 2;
@@ -129,6 +239,10 @@ export function createSimulation(config: LevelConfig, seed: number): Simulation 
     f.y += f.vy * FIXED_DT;
   }
 
+  function scrollSpeed(): number {
+    return Math.max(0, config.scrollSpeed + wind.speedChange);
+  }
+
   function step(input: StepInput): SimEvent[] {
     tick++;
     if (!alive) {
@@ -138,7 +252,7 @@ export function createSimulation(config: LevelConfig, seed: number): Simulation 
       return [];
     }
 
-    const events: SimEvent[] = [];
+    const events: SimEvent[] = wind.advance(tick);
 
     if (input.flaps[0]) {
       flapper.vy = -config.flapStrength;
@@ -150,7 +264,7 @@ export function createSimulation(config: LevelConfig, seed: number): Simulation 
       flapper.vy = Math.max(flapper.vy, 0);
     }
 
-    for (const p of pipes) p.x -= config.scrollSpeed * FIXED_DT;
+    for (const p of pipes) p.x -= scrollSpeed() * FIXED_DT;
     refillPipes();
 
     let cause: CrashCause | undefined;
@@ -188,7 +302,8 @@ export function createSimulation(config: LevelConfig, seed: number): Simulation 
         tick,
         flappers: [{ ...flapper }],
         pipes: pipes.map((p) => ({ ...p })),
-        scrollSpeed: alive ? config.scrollSpeed : 0,
+        scrollSpeed: alive ? scrollSpeed() : 0,
+        wind: alive ? wind.state : { current: null, upcoming: null },
         score,
         alive,
       };

@@ -6,7 +6,7 @@
  * returns the events that happened during it; `state` is a read-only
  * snapshot of the world.
  */
-import { FIXED_DT, WORLD, type GlitchTwist, type LevelConfig, type Range, type WindTwist } from "./config";
+import { FIXED_DT, UNLOCK_SCORE, WORLD, type GlitchTwist, type LevelConfig, type Range, type WindTwist } from "./config";
 import { createRng } from "./rng";
 
 export interface FlapperState {
@@ -99,6 +99,8 @@ export type CrashCause = "pipe" | "floor";
 export type SimEvent =
   | { type: "flap"; flapper: number }
   | { type: "score"; score: number }
+  /** The score just reached the unlock threshold. The run keeps going. */
+  | { type: "unlock"; score: number }
   | { type: "crash"; flapper: number; cause: CrashCause }
   | { type: "gustWarning"; direction: WindDirection; strength: number; startsIn: number }
   | { type: "gustStart"; direction: WindDirection; strength: number }
@@ -349,6 +351,7 @@ export function createSimulation(config: LevelConfig, seed: number): Simulation 
         p.passed = true;
         score++;
         events.push({ type: "score", score });
+        if (score === UNLOCK_SCORE) events.push({ type: "unlock", score });
       }
     }
 

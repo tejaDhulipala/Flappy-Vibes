@@ -1,30 +1,34 @@
 /**
- * Placeholder renderer: flat coloured blocks only. It reads a simulation
- * snapshot and never changes it. Real art lands in the factory art pass.
+ * The renderer: draws a simulation snapshot as factory pixel art on the
+ * low-res grid and scales it up with sharp pixels. It reads the simulation
+ * and never changes it. Visual-only state (asterisks, scroll for parallax,
+ * leg kicks, GPT's light cone) lives here.
  */
-import { UNLOCK_SCORE, WORLD, type LevelNumber } from "./sim/config";
+import { FIXED_DT, UNLOCK_SCORE, WORLD, type LevelNumber } from "./sim/config";
 import type { Progress } from "./progress";
-import type { FlapperState, PipeState, SimEvent, SimState, WindDirection } from "./sim/simulation";
+import type { FlapperState, SimEvent, SimState, WindDirection } from "./sim/simulation";
+import {
+  ASTERISK_SIZE,
+  PALETTE,
+  asteriskSprite,
+  claudeSprites,
+  gptSprite,
+  type ClaudePose,
+} from "./art";
+import { createBackground } from "./background";
+import { drawPipe, lightPipeEdges } from "./pipes";
 
 const COLOURS = {
-  sky: "#3a4440",
-  pipe: "#7a4a2a",
-  pipeEdge: "#5a3420",
   floor: "#1e1f1d",
-  claude: "#d97757",
-  gpt: "#d8dcd6",
-  gptMark: "#2a2e2c",
-  cone: "rgba(240, 245, 220, 0.35)",
-  coneEdge: "rgba(240, 245, 220, 0.6)",
-  eye: "#000000",
+  cone: "rgba(240, 245, 220, 0.28)",
+  coneCore: "rgba(255, 252, 230, 0.5)",
   text: "#ffffff",
   textOutline: "#000000",
-  headwind: "#c8302a",
-  tailwind: "#4caf50",
-  windPole: "#8a8f8c",
-  smog: "rgba(150, 160, 150, 0.45)",
-  code: "#3cff6a",
-  codeDim: "#1f8a3a",
+  headwind: PALETTE.warning,
+  headwindDim: PALETTE.warningDim,
+  tailwind: PALETTE.tailwind,
+  tailwindDim: PALETTE.tailwindDim,
+  code: PALETTE.code,
   panel: "rgba(10, 12, 11, 0.82)",
   panelEdge: "#c8302a",
   door: "#4a524e",
@@ -36,13 +40,18 @@ const COLOURS = {
   dim: "#8a8f8c",
 };
 
-/** Size of one cell in the glitch code overlay, px. */
-const CODE_CELL = 4;
-
 /** How long GPT's light cone shines after each flap, in steps. */
 const CONE_STEPS = 18;
 /** How far GPT's light cone reaches down, px. */
-const CONE_LENGTH = 46;
+const CONE_LENGTH = 50;
+const coneHalfWidth = (depth: number) => 3 + Math.floor(depth / 3);
+
+/** How long one half of Claude's leg kick lasts, in steps. */
+const KICK_STEPS = 5;
+
+/** Asterisk fall acceleration, px/s², and most kept at once. */
+const ASTERISK_GRAVITY = 520;
+const MAX_ASTERISKS = 160;
 
 /** Strength at which the windsock is drawn fully out, px/s. */
 const FULL_SOCK_STRENGTH = 75;
@@ -93,8 +102,11 @@ export const inRect = (r: Rect, x: number, y: number) =>
   x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
 
 export interface Renderer {
-  /** Takes in a step's events, for visual effects that outlive the step. */
-  notice(events: readonly SimEvent[], tick: number): void;
+  /**
+   * Takes in a step's events and the state after it, for visual effects
+   * that outlive the step. Call once per simulation step.
+   */
+  notice(events: readonly SimEvent[], state: SimState): void;
   /**
    * Draws a level being played. `banner` is a terminal-style message shown
    * across the play area, such as a new unlock, or null for none.
@@ -105,17 +117,80 @@ export interface Renderer {
   toWorld(clientX: number, clientY: number): { x: number; y: number };
 }
 
+/** An orange asterisk dropped by a flap: falling, or landed on the conveyor. */
+interface Asterisk {
+  x: number;
+  y: number;
+  vy: number;
+  landed: boolean;
+}
+
 export function createRenderer(screen: HTMLCanvasElement): Renderer {
   const low = document.createElement("canvas");
   low.width = WORLD.width;
   low.height = WORLD.height;
   const g = low.getContext("2d")!;
   const out = screen.getContext("2d")!;
-  /** Tick of GPT's last flap, for its light cone. */
-  let gptFlapTick = -Infinity;
 
-  function notice(events: readonly SimEvent[], tick: number): void {
-    for (const e of events) if (e.type === "flap" && e.flapper === 1) gptFlapTick = tick;
+  const claude = claudeSprites();
+  const gpt = gptSprite();
+  const asterisk = asteriskSprite();
+  const background = createBackground();
+
+  /** Tick of each flapper's last flap: Claude's for the leg kick, GPT's for its light cone. */
+  let claudeFlapTick = -Infinity;
+  let gptFlapTick = -Infinity;
+  /** How far the world has scrolled this run, px, for the floor and parallax. */
+  let scroll = 0;
+  let asterisks: Asterisk[] = [];
+
+  function resetRun(): void {
+    claudeFlapTick = -Infinity;
+    gptFlapTick = -Infinity;
+    scroll = 0;
+    asterisks = [];
+  }
+
+  /** Where a falling asterisk at `x` comes to rest: on the floor or on top of the stack below it. */
+  function restingY(a: Asterisk): number {
+    let rest = WORLD.floorY - ASTERISK_SIZE;
+    for (const b of asterisks) {
+      if (b.landed && Math.abs(b.x - a.x) < ASTERISK_SIZE - 1) rest = Math.min(rest, b.y - ASTERISK_SIZE + 1);
+    }
+    return rest;
+  }
+
+  function moveAsterisks(scrollStep: number): void {
+    for (const a of asterisks) {
+      // Everything rides the conveyor with the world.
+      a.x -= scrollStep;
+      if (a.landed) continue;
+      a.vy += ASTERISK_GRAVITY * FIXED_DT;
+      a.y += a.vy * FIXED_DT;
+      const rest = restingY(a);
+      if (a.y >= rest) {
+        a.y = rest;
+        a.landed = true;
+      }
+    }
+    asterisks = asterisks.filter((a) => a.x > -ASTERISK_SIZE);
+    if (asterisks.length > MAX_ASTERISKS) asterisks.splice(0, asterisks.length - MAX_ASTERISKS);
+  }
+
+  function notice(events: readonly SimEvent[], state: SimState): void {
+    const scrollStep = state.scrollSpeed * FIXED_DT;
+    scroll += scrollStep;
+    moveAsterisks(scrollStep);
+    for (const e of events) {
+      if (e.type !== "flap") continue;
+      if (e.flapper === 1) gptFlapTick = state.tick;
+      if (e.flapper !== 0) continue;
+      claudeFlapTick = state.tick;
+      const f = state.flappers[0];
+      // Nothing may give away where Claude is while it's above the screen.
+      if (f.y + f.height <= 0) continue;
+      asterisks.push({ x: f.x + f.width / 2 - 2, y: f.y + f.height - 3, vy: 20, landed: false });
+    }
   }
 
   /** Scales the low-res canvas up by the largest whole number that fits the window. */
@@ -157,151 +232,147 @@ export function createRenderer(screen: HTMLCanvasElement): Renderer {
   }
 
   const windColour = (d: WindDirection) => (d === "head" ? COLOURS.headwind : COLOURS.tailwind);
+  const windDim = (d: WindDirection) => (d === "head" ? COLOURS.headwindDim : COLOURS.tailwindDim);
 
   /**
-   * The blinking warning arrow at the side the gust blows from: a headwind
-   * comes from the right and points left, a tailwind from the left and points right.
+   * The blinking warning plate at the side the gust blows from, with pixel
+   * chevrons: a headwind comes from the right and points left, a tailwind
+   * from the left and points right.
    */
   function warningArrow(direction: WindDirection, tick: number): void {
+    const head = direction === "head";
+    const w = 30;
+    const h = 20;
+    const x = head ? WORLD.width - w - 4 : 4;
+    const y = 140;
+    g.fillStyle = PALETTE.soot;
+    g.fillRect(x, y, w, h);
+    g.fillStyle = windDim(direction);
+    g.fillRect(x, y, w, 1);
+    g.fillRect(x, y + h - 1, w, 1);
+    g.fillRect(x, y, 1, h);
+    g.fillRect(x + w - 1, y, 1, h);
     if (Math.floor(tick / 8) % 2 === 1) return;
     g.fillStyle = windColour(direction);
-    const y = 150;
-    const head = direction === "head";
-    const tip = head ? WORLD.width - 30 : 30;
-    const tail = head ? WORLD.width - 6 : 6;
-    g.fillRect(Math.min(tip, tail), y - 3, Math.abs(tail - tip), 6);
-    for (let i = 0; i < 10; i++) {
-      const x = head ? tip + i : tip - i - 1;
-      g.fillRect(x, y - i, 1, i * 2 + 1);
+    for (let c = 0; c < 3; c++) {
+      const cx = x + 6 + c * 8;
+      for (let i = 0; i < 6; i++) {
+        const dx = head ? i : 5 - i;
+        g.fillRect(cx + dx, y + 4 + i, 2, 1);
+        g.fillRect(cx + dx, y + 15 - i, 2, 1);
+      }
     }
   }
 
-  /** A windsock in the top-right corner: points where the wind blows, longer for stronger wind. */
+  /** A striped windsock on a riveted pole in the top-right: points where the wind blows, longer when stronger. */
   function windsock(direction: WindDirection, strength: number, tick: number): void {
     const poleX = WORLD.width - 30;
-    const topY = 40;
-    g.fillStyle = COLOURS.windPole;
-    g.fillRect(poleX, topY, 2, 24);
+    const topY = 38;
+    g.fillStyle = PALETTE.smog3;
+    g.fillRect(poleX, topY - 2, 2, 28);
+    g.fillStyle = PALETTE.smog4;
+    g.fillRect(poleX, topY - 3, 2, 1);
+    g.fillStyle = PALETTE.smog2;
+    g.fillRect(poleX - 3, topY + 26, 8, 2);
     const length = Math.max(4, Math.round((Math.min(strength, FULL_SOCK_STRENGTH) / FULL_SOCK_STRENGTH) * 22));
     const flutter = Math.floor(tick / 6) % 2;
     const sign = direction === "head" ? -1 : 1;
-    g.fillStyle = windColour(direction);
     for (let i = 0; i < length; i++) {
-      const h = 6 - Math.floor((i / length) * 3);
+      const h = 7 - Math.floor((i / length) * 4);
       const x = poleX + (sign > 0 ? 2 + i : -1 - i);
-      g.fillRect(x, topY + 1 + (i > length / 2 ? flutter : 0), 1, h);
+      const droop = (i > length / 2 ? flutter : 0) + Math.floor(i / 8);
+      g.fillStyle = Math.floor(i / 4) % 2 === 0 ? windColour(direction) : PALETTE.white;
+      g.fillRect(x, topY + droop + Math.floor((7 - h) / 2), 1, h);
     }
   }
 
-  /** Horizontal smog streaks blowing across while a gust lasts. */
+  /** Smog wisps blowing across while a gust lasts, each with a brighter leading edge. */
   function smogStreaks(direction: WindDirection, strength: number, tick: number): void {
-    g.fillStyle = COLOURS.smog;
     const speed = 2 + strength / 15;
     for (let i = 0; i < SMOG_STREAKS; i++) {
       const y = 20 + ((i * 97) % (WORLD.floorY - 30));
       const len = 14 + ((i * 37) % 20);
       const span = WORLD.width + len;
       const travelled = (tick * speed + i * 53) % span;
-      const x = direction === "head" ? WORLD.width - travelled : travelled - len;
-      g.fillRect(Math.round(x), y, len, 1);
+      const x = Math.round(direction === "head" ? WORLD.width - travelled : travelled - len);
+      g.fillStyle = "rgba(120, 140, 115, 0.35)";
+      g.fillRect(x, y, len, 2);
+      g.fillStyle = "rgba(190, 200, 175, 0.5)";
+      g.fillRect(direction === "head" ? x : x + len - 4, y, 4, 1);
+      g.fillRect(x + 3, y + 3, Math.floor(len / 2), 1);
     }
   }
 
-  /** A cheap repeatable hash, so the code overlay is stable without storing state. */
-  const hash = (a: number, b: number, c: number) => {
-    let h = Math.imul(a, 374761393) ^ Math.imul(b, 668265263) ^ Math.imul(c, 2147483647);
-    h = Math.imul(h ^ (h >>> 13), 1274126177);
-    return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
-  };
+  function claudePose(tick: number): ClaudePose {
+    const age = tick - claudeFlapTick;
+    if (age >= 0 && age < KICK_STEPS) return "kickBack";
+    if (age >= KICK_STEPS && age < KICK_STEPS * 2) return "kickForward";
+    return "idle";
+  }
+
+  /** Claude never tilts; only its legs kick. */
+  function drawClaude(f: FlapperState, tick: number): void {
+    g.drawImage(claude[claudePose(tick)], Math.round(f.x), Math.round(f.y));
+  }
+
+  function drawGpt(f: FlapperState): void {
+    g.drawImage(gpt, Math.round(f.x + (f.width - gpt.width) / 2), Math.round(f.y));
+  }
 
   /**
-   * Green terminal code scrolling down over a glitching pipe: a grid of tiny
-   * glyph blocks, denser and brighter the stronger the glitch.
+   * A fading cone of light shining down from GPT's underside after each
+   * flap: a dithered pixel bloom around a brighter core, which catches the
+   * edges of the pipes below.
    */
-  function codeOverlay(p: PipeState, x: number, top: number, bottom: number, tick: number): void {
-    const { intensity } = p.glitch;
-    const scroll = Math.floor(tick / 4);
-    for (let cy = 0; cy * CODE_CELL < WORLD.floorY; cy++) {
-      const y = cy * CODE_CELL;
-      if (y + CODE_CELL > top && y < bottom) continue;
-      for (let cx = 0; cx * CODE_CELL < p.width; cx++) {
-        const r = hash(p.id, cx, cy - scroll);
-        if (r > intensity * 0.6) continue;
-        g.fillStyle = hash(p.id, cx, tick >> 2) < 0.5 ? COLOURS.code : COLOURS.codeDim;
-        const w = r < intensity * 0.3 ? 3 : 2;
-        g.fillRect(x + cx * CODE_CELL, y + 1, w, 2);
-      }
-    }
-  }
-
-  function drawPipe(p: PipeState, tick: number): void {
-    if (!p.glitch.visible) return;
-    const x = Math.round(p.x) + p.glitch.offsetX;
-    const top = Math.round(p.gapTop) + p.glitch.offsetY;
-    const bottom = Math.round(p.gapBottom) + p.glitch.offsetY;
-    g.fillStyle = COLOURS.pipe;
-    g.fillRect(x, 0, p.width, top);
-    g.fillRect(x, bottom, p.width, WORLD.floorY - bottom);
-    g.fillStyle = COLOURS.pipeEdge;
-    g.fillRect(x - 2, top - 6, p.width + 4, 6);
-    g.fillRect(x - 2, bottom, p.width + 4, 6);
-    if (p.glitch.intensity > 0) codeOverlay(p, x, top, bottom, tick);
-  }
-
-  function drawClaude(f: FlapperState): void {
-    const x = Math.round(f.x);
-    const y = Math.round(f.y);
-    g.fillStyle = COLOURS.claude;
-    g.fillRect(x, y, f.width, f.height);
-    g.fillStyle = COLOURS.eye;
-    g.fillRect(x + 4, y + 3, 2, 3);
-    g.fillRect(x + f.width - 6, y + 3, 2, 3);
-  }
-
-  /** Placeholder GPT: a pale block with a dark ring, clearly not Claude. */
-  function drawGpt(f: FlapperState): void {
-    const x = Math.round(f.x);
-    const y = Math.round(f.y);
-    g.fillStyle = COLOURS.gpt;
-    g.fillRect(x, y, f.width, f.height);
-    g.fillStyle = COLOURS.gptMark;
-    g.fillRect(x + 4, y + 2, 8, 2);
-    g.fillRect(x + 4, y + f.height - 4, 8, 2);
-    g.fillRect(x + 3, y + 3, 2, f.height - 6);
-    g.fillRect(x + f.width - 5, y + 3, 2, f.height - 6);
-  }
-
-  /** A fading cone of light shining down from GPT's underside after each flap. */
-  function lightCone(f: FlapperState, tick: number): void {
-    const age = tick - gptFlapTick;
+  function lightCone(f: FlapperState, state: SimState): void {
+    const age = state.tick - gptFlapTick;
     if (age < 0 || age >= CONE_STEPS) return;
     const fade = 1 - age / CONE_STEPS;
     const cx = Math.round(f.x + f.width / 2);
     const top = Math.round(f.y + f.height);
     g.globalAlpha = fade;
     for (let i = 0; i < CONE_LENGTH; i++) {
-      const half = 3 + Math.floor(i / 3);
-      g.fillStyle = i % 2 === 0 ? COLOURS.cone : COLOURS.coneEdge;
-      g.fillRect(cx - half, top + i, half * 2, 1);
+      const half = coneHalfWidth(i);
+      const y = top + i;
+      g.fillStyle = COLOURS.cone;
+      g.fillRect(cx - half, y, half * 2, 1);
+      g.fillStyle = COLOURS.coneCore;
+      const core = Math.max(1, Math.floor(half / 2));
+      g.fillRect(cx - core, y, core * 2, 1);
+      // Bloom: a checkerboard of pixels spilling past the cone's edge.
+      g.fillStyle = COLOURS.cone;
+      for (let b = 1; b <= 3; b++) {
+        if ((i + b) % 2 === 0) {
+          g.fillRect(cx - half - b, y, 1, 1);
+          g.fillRect(cx + half + b - 1, y, 1, 1);
+        }
+      }
     }
     g.globalAlpha = 1;
+    lightPipeEdges(g, state.pipes, cx, top, CONE_LENGTH, coneHalfWidth, fade);
+  }
+
+  function drawAsterisks(): void {
+    for (const a of asterisks) g.drawImage(asterisk, Math.round(a.x), Math.round(a.y));
   }
 
   function draw(state: SimState, overlay: Overlay, level: LevelNumber, banner: string | null): void {
-    g.fillStyle = COLOURS.sky;
-    g.fillRect(0, 0, WORLD.width, WORLD.height);
+    if (state.tick === 0) resetRun();
+    const t = performance.now() / 1000;
 
-    for (const p of state.pipes) drawPipe(p, state.tick);
+    background.drawBack(g, level, scroll, t);
+    for (const p of state.pipes) drawPipe(g, p, t, state.tick);
+    background.drawFloor(g, scroll);
+    background.drawShade(g, level, t);
 
-    g.fillStyle = COLOURS.floor;
-    g.fillRect(0, WORLD.floorY, WORLD.width, WORLD.height - WORLD.floorY);
-
+    // Claude's orange and GPT's light stay bright above the level's gloom.
+    drawAsterisks();
     // GPT first, so Claude is drawn on top where they overlap.
     if (state.flappers[1]) {
-      lightCone(state.flappers[1], state.tick);
+      lightCone(state.flappers[1], state);
       drawGpt(state.flappers[1]);
     }
-    drawClaude(state.flappers[0]);
+    drawClaude(state.flappers[0], state.tick);
 
     const { current, upcoming } = state.wind;
     if (current) smogStreaks(current.direction, current.strength, state.tick);

@@ -250,7 +250,7 @@ function frame(now: number): void {
     if (kind === "ready" || kind === "paused") continue;
     const events = sim.step({ flaps: flapsQueued });
     flapsQueued = [];
-    renderer.notice(events, sim.state.tick);
+    renderer.notice(events, sim.state);
     handle(events);
     if (current.overlay.kind === "over") overFor += FIXED_DT;
     if (bannerLeft > 0) {

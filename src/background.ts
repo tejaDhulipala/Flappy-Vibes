@@ -5,7 +5,8 @@
  * Purely visual; it only reads the scroll distance and the clock.
  */
 import { WORLD, type LevelNumber } from "./sim/config";
-import { PALETTE as C, hash, makeSprite, mix, pixelText, pixelTextWidth, type Sprite } from "./art";
+import { PALETTE as C, hash, makeSprite, mix, type Sprite } from "./art";
+import { drawText, textWidth } from "./font";
 
 /** How each level is lit, from a bright daytime shift to a night shift lit by alarms. */
 interface Lighting {
@@ -194,7 +195,7 @@ function buildFar(): { canvas: HTMLCanvasElement; litWindows: { x: number; y: nu
   line(g, cx - 12, s.y + 34, cx + 1, s.y + 20);
   line(g, cx + 1, s.y + 20, cx - 2, s.y + 14);
   line(g, cx - 2, s.y + 14, cx + 12, s.y + 4);
-  pixelText(g, "GRAK", cx - pixelTextWidth("GRAK", 2) / 2, s.y + 38, 2, C.smog4);
+  drawText(g, "GRAK", cx - textWidth("GRAK", 2) / 2, s.y + 38, { scale: 2, colour: C.smog4 });
   g.fillStyle = "rgba(0,0,0,0.3)";
   for (let y = s.y; y < s.y + s.h; y += 2) g.fillRect(s.x, y, s.w, 1);
   // Searchlight housings on the roofs.
@@ -265,7 +266,7 @@ function buildMid(): HTMLCanvasElement {
   g.fillRect(256, 215, 1, 4);
   g.fillStyle = C.warningDim;
   g.fillRect(198, 219, 70, 16);
-  pixelText(g, "TESLER", 233 - pixelTextWidth("TESLER", 2) / 2, 222, 2, C.smog4);
+  drawText(g, "TESLER", 233 - textWidth("TESLER", 2) / 2, 222, { scale: 2, colour: C.smog4 });
   // Welding arms: down from the gantry, then angled to the tip.
   for (const tip of WELDER_TIPS) {
     const baseX = tip.x + 14;
@@ -356,8 +357,8 @@ export function createBackground(): Background {
     // yAI neon, which buzzes and flickers.
     const flicker = hash(Math.floor(t * 9), 99) < 0.12;
     eachCopy(YAI_SIGN.x, FAR_W, farOff, YAI_SIGN.w, (x) => {
-      const w = pixelTextWidth("yAI", 4);
-      pixelText(g, "yAI", x + (YAI_SIGN.w - w) / 2, YAI_SIGN.y + 3, 4, flicker ? C.hazeDim : C.haze);
+      const w = textWidth("yAI", 4);
+      drawText(g, "yAI", x + (YAI_SIGN.w - w) / 2, YAI_SIGN.y + 3, { scale: 4, colour: flicker ? C.hazeDim : C.haze });
     });
     // Smokestack warning lights blink.
     if (Math.floor(t * 1.5) % 2 === 0) {

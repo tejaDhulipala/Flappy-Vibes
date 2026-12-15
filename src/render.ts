@@ -4,8 +4,7 @@
  * and never changes it. Visual-only state (asterisks, scroll for parallax,
  * leg kicks, GPT's light cone) lives here.
  */
-import { FIXED_DT, UNLOCK_SCORE, WORLD, type LevelNumber } from "./sim/config";
-import type { Progress } from "./progress";
+import { FIXED_DT, WORLD, type LevelNumber } from "./sim/config";
 import type { FlapperState, SimEvent, SimState, WindDirection } from "./sim/simulation";
 import {
   ASTERISK_SIZE,
@@ -16,29 +15,23 @@ import {
   type ClaudePose,
   type Sprite,
 } from "./art";
-import { createBackground } from "./background";
+import { createBackground, type Background } from "./background";
 import { drawPipe, lightPipeEdges } from "./pipes";
+import { drawText } from "./font";
+import { createMenus, type LoadingView, type SelectView } from "./menus";
+import { LEVEL_INFO, TERMINAL, cursorBlink, plate, terminal } from "./ui";
 
 const COLOURS = {
-  floor: "#1e1f1d",
   cone: "rgba(240, 245, 220, 0.28)",
   coneCore: "rgba(255, 252, 230, 0.5)",
-  text: "#ffffff",
-  textOutline: "#000000",
+  text: PALETTE.white,
+  textOutline: PALETTE.soot,
   headwind: PALETTE.warning,
   headwindDim: PALETTE.warningDim,
   tailwind: PALETTE.tailwind,
   tailwindDim: PALETTE.tailwindDim,
-  code: PALETTE.code,
-  panel: "rgba(10, 12, 11, 0.82)",
-  panelEdge: "#c8302a",
-  door: "#4a524e",
-  doorLocked: "#2a2e2c",
-  doorGlow: "#d9b84a",
-  cursor: "#ffffff",
-  lock: "#c8302a",
-  badge: "#d9b84a",
-  dim: "#8a8f8c",
+  badge: PALETTE.haze,
+  dim: PALETTE.smog4,
 };
 
 /** How long GPT's light cone shines after each flap, in steps. */
@@ -67,9 +60,10 @@ const SPARK_COUNT = 26;
 const DEBRIS_COUNT = 12;
 const PARTICLE_GRAVITY = 420;
 
-/** How long the score pops after each point, in steps, and how much bigger it gets. */
+/** The score's pixel-font scale, how long it pops after each point (steps), and how many scales bigger it gets. */
+const SCORE_SCALE = 4;
 const POP_STEPS = 12;
-const POP_GROWTH = 10;
+const POP_GROWTH = 2;
 
 /** How long the unlock siren sweeps, in steps. */
 const SIREN_STEPS = 150;
@@ -92,36 +86,6 @@ export type Overlay =
       badge: boolean;
     };
 
-/** What the level-select screen shows. */
-export interface SelectView {
-  progress: Progress;
-  /** The highlighted door. */
-  cursor: LevelNumber;
-  /** Whether the reset-progress confirmation is up. */
-  confirmingReset: boolean;
-  muted: boolean;
-}
-
-/** A clickable area on the level-select screen, in low-res world pixels. */
-export interface Rect {
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-}
-
-/** Where everything clickable sits on the level-select screen. */
-export const SELECT_LAYOUT = {
-  door: (level: LevelNumber): Rect => ({ x: 24, y: 54 + (level - 1) * 48, w: 192, h: 40 }),
-  reset: { x: 20, y: 304, w: 96, h: 16 } as Rect,
-  mute: { x: 124, y: 304, w: 96, h: 16 } as Rect,
-  confirmYes: { x: 50, y: 196, w: 60, h: 18 } as Rect,
-  confirmNo: { x: 130, y: 196, w: 60, h: 18 } as Rect,
-};
-
-export const inRect = (r: Rect, x: number, y: number) =>
-  x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
-
 export interface Renderer {
   /**
    * Takes in a step's events and the state after it, for visual effects
@@ -133,7 +97,13 @@ export interface Renderer {
    * across the play area, such as a new unlock, or null for none.
    */
   draw(state: SimState, overlay: Overlay, level: LevelNumber, banner: string | null, muted: boolean): void;
-  drawSelect(view: SelectView): void;
+  /** The boot-terminal loading screen. `t` is seconds since boot began. */
+  drawLoading(view: LoadingView, t: number): void;
+  /** The title slamming in over the finished boot screen, `t` seconds after it started. */
+  drawTitle(view: LoadingView, t: number): void;
+  drawSelect(view: SelectView, t: number): void;
+  /** Builds the sprites and factory backdrop. Call once while loading, before `draw`. */
+  loadArt(): void;
   /** Converts a point in the window to low-res world pixels. */
   toWorld(clientX: number, clientY: number): { x: number; y: number };
 }
@@ -167,10 +137,18 @@ export function createRenderer(screen: HTMLCanvasElement): Renderer {
   const g = low.getContext("2d")!;
   const out = screen.getContext("2d")!;
 
+  // Claude is needed on the loading screen itself; everything else loads behind it.
   const claude = claudeSprites();
-  const gpt = gptSprite();
-  const asterisk = asteriskSprite();
-  const background = createBackground();
+  const menus = createMenus(claude);
+  let gpt: Sprite;
+  let asterisk: Sprite;
+  let background: Background;
+
+  function loadArt(): void {
+    gpt = gptSprite();
+    asterisk = asteriskSprite();
+    background = createBackground();
+  }
 
   /** Tick of each flapper's last flap: Claude's for the leg kick, GPT's for its light cone. */
   let claudeFlapTick = -Infinity;
@@ -301,31 +279,6 @@ export function createRenderer(screen: HTMLCanvasElement): Renderer {
   window.addEventListener("resize", fitToWindow);
   fitToWindow();
 
-  function text(s: string, y: number, size: number, x = WORLD.width / 2, colour = COLOURS.text): void {
-    g.font = `bold ${size}px monospace`;
-    g.textAlign = "center";
-    g.textBaseline = "top";
-    g.lineWidth = 3;
-    g.strokeStyle = COLOURS.textOutline;
-    g.strokeText(s, x, y);
-    g.fillStyle = colour;
-    g.fillText(s, x, y);
-  }
-
-  function panel(r: Rect): void {
-    g.fillStyle = COLOURS.panel;
-    g.fillRect(r.x, r.y, r.w, r.h);
-    g.strokeStyle = COLOURS.panelEdge;
-    g.lineWidth = 1;
-    g.strokeRect(r.x + 0.5, r.y + 0.5, r.w - 1, r.h - 1);
-  }
-
-  function button(r: Rect, label: string, colour = COLOURS.door): void {
-    g.fillStyle = colour;
-    g.fillRect(r.x, r.y, r.w, r.h);
-    text(label, r.y + Math.round((r.h - 8) / 2), 8, r.x + r.w / 2);
-  }
-
   const windColour = (d: WindDirection) => (d === "head" ? COLOURS.headwind : COLOURS.tailwind);
   const windDim = (d: WindDirection) => (d === "head" ? COLOURS.headwindDim : COLOURS.tailwindDim);
 
@@ -444,7 +397,15 @@ export function createRenderer(screen: HTMLCanvasElement): Renderer {
   function drawScore(state: SimState): void {
     const age = state.tick - scoreTick;
     const pop = age >= 0 && age < POP_STEPS ? Math.round(POP_GROWTH * (1 - age / POP_STEPS)) : 0;
-    text(String(state.score), 12 - Math.round(pop / 2), 24 + pop);
+    const scale = SCORE_SCALE + pop;
+    drawText(g, String(state.score), WORLD.width / 2, 12 - Math.round((pop * 5) / 2), {
+      scale,
+      colour: COLOURS.text,
+      outline: COLOURS.textOutline,
+      shadow: 1,
+      shadowColour: COLOURS.textOutline,
+      align: "center",
+    });
   }
 
   /**
@@ -565,35 +526,25 @@ export function createRenderer(screen: HTMLCanvasElement): Renderer {
     drawFlash(state.tick);
     drawScore(state);
     if (banner) {
-      panel({ x: 20, y: 52, w: 200, h: 20 });
-      const cursor = Math.floor(performance.now() / 400) % 2 === 0 ? "_" : " ";
-      text(`> ${banner}${cursor}`, 58, 9, WORLD.width / 2, COLOURS.code);
+      terminal(g, { x: 16, y: 48, w: 208, h: 21 }, "green", (glass) => {
+        drawText(g, `> ${banner}${cursorBlink(t)}`, WORLD.width / 2, glass.y + 4, {
+          colour: TERMINAL.green.text,
+          align: "center",
+        });
+      });
     }
-    if (muted) text("MUTED", 4, 7, 20, COLOURS.dim);
+    if (muted) drawText(g, "MUTED", 4, 4, { colour: COLOURS.dim, outline: COLOURS.textOutline });
 
     switch (overlay.kind) {
       case "ready":
-        text(`LEVEL ${level}`, 190, 12);
-        text(state.flappers.length > 1 ? "CLAUDE: SPACE  GPT: UP" : "SPACE / UP / CLICK", 210, 10);
-        text("ESC: MENU", 226, 8);
+        drawReady(level, state.flappers.length > 1);
         break;
       case "paused":
-        panel({ x: 40, y: 130, w: 160, h: 76 });
-        text("PAUSED", 140, 16);
-        text("ESC / P: RESUME", 160, 8);
-        text("Q: QUIT TO MENU", 174, 8);
-        text(muted ? "M: UNMUTE" : "M: MUTE", 188, 8);
+        drawPaused(muted);
         break;
-      case "over": {
-        panel({ x: 24, y: 110, w: 192, h: 128 });
-        text("!! CRASHED !!", 118, 14, WORLD.width / 2, COLOURS.lock);
-        text(`SCORE ${overlay.score}`, 142, 10);
-        text(`BEST ${overlay.best}${overlay.newBest ? "  NEW!" : ""}`, 158, 10);
-        if (overlay.unlocked) text(`LEVEL ${overlay.unlocked} UNLOCKED`, 178, 9, WORLD.width / 2, COLOURS.code);
-        else if (overlay.badge) text("BADGE EARNED", 178, 9, WORLD.width / 2, COLOURS.badge);
-        text("SPACE: RETRY  ESC: MENU", 214, 8);
+      case "over":
+        drawGameOver(overlay, t);
         break;
-      }
       case "playing":
       case "crashed":
         break;
@@ -602,57 +553,78 @@ export function createRenderer(screen: HTMLCanvasElement): Renderer {
     present(shakeOffset(state.tick));
   }
 
-  function drawDoor(level: LevelNumber, view: SelectView): void {
-    const r = SELECT_LAYOUT.door(level);
-    const { progress } = view;
-    const unlocked = level <= progress.unlockedUpTo;
-    if (unlocked) {
-      // Glow around unlocked doors.
-      g.fillStyle = COLOURS.doorGlow;
-      g.fillRect(r.x - 2, r.y - 2, r.w + 4, r.h + 4);
-    }
-    g.fillStyle = unlocked ? COLOURS.door : COLOURS.doorLocked;
-    g.fillRect(r.x, r.y, r.w, r.h);
-    text(String(level), r.y + 8, 20, r.x + 20, unlocked ? COLOURS.text : COLOURS.dim);
-    const mid = r.x + 110;
-    if (unlocked) {
-      text(`BEST ${progress.best[level]}`, r.y + 15, 10, mid);
-      if (level === 5 && progress.badge) {
-        g.fillStyle = COLOURS.badge;
-        g.fillRect(r.x + r.w - 22, r.y + 6, 14, 14);
-        text("BADGE", r.y + 26, 7, r.x + r.w - 15, COLOURS.badge);
-      }
-    } else {
-      // A flat red padlock: shackle and body.
-      g.fillStyle = COLOURS.lock;
-      g.fillRect(r.x + 44, r.y + 8, 8, 2);
-      g.fillRect(r.x + 44, r.y + 8, 2, 7);
-      g.fillRect(r.x + 50, r.y + 8, 2, 7);
-      g.fillRect(r.x + 42, r.y + 15, 12, 10);
-      text(`SCORE ${UNLOCK_SCORE} ON LEVEL ${level - 1}`, r.y + 15, 8, mid + 8, COLOURS.lock);
-    }
-    if (view.cursor === level) {
-      g.strokeStyle = COLOURS.cursor;
-      g.lineWidth = 1;
-      g.strokeRect(r.x - 4.5, r.y - 4.5, r.w + 9, r.h + 9);
-    }
+  /** The control-panel plate shown before the first flap. */
+  function drawReady(level: LevelNumber, dual: boolean): void {
+    // Below where the flappers wait, so it never hides them.
+    const r = { x: 28, y: 234, w: 184, h: 52 };
+    plate(g, r);
+    drawText(g, `LEVEL ${level}: ${LEVEL_INFO[level].name}`, WORLD.width / 2, r.y + 8, {
+      scale: dual ? 1 : 2,
+      colour: PALETTE.haze,
+      shadow: 1,
+      shadowColour: PALETTE.soot,
+      align: "center",
+    });
+    drawText(g, dual ? "CLAUDE: SPACE   GPT: ↑" : "FLAP: SPACE / ↑ / CLICK", WORLD.width / 2, r.y + 26, {
+      colour: PALETTE.white,
+      align: "center",
+    });
+    drawText(g, "ESC: MENU", WORLD.width / 2, r.y + 38, { colour: PALETTE.smog4, align: "center" });
   }
 
-  function drawSelect(view: SelectView): void {
-    g.fillStyle = COLOURS.floor;
+  function drawPaused(muted: boolean): void {
+    const { text: green, dim } = TERMINAL.green;
+    const t = performance.now() / 1000;
+    terminal(g, { x: 36, y: 122, w: 168, h: 96 }, "green", (glass) => {
+      drawText(g, `> PAUSED${cursorBlink(t)}`, glass.x + 8, glass.y + 8, { scale: 2, colour: green });
+      drawText(g, "> ESC / P: RESUME", glass.x + 8, glass.y + 34, { colour: green });
+      drawText(g, "> Q: QUIT TO MENU", glass.x + 8, glass.y + 46, { colour: green });
+      drawText(g, `> M: ${muted ? "UNMUTE" : "MUTE"}`, glass.x + 8, glass.y + 58, { colour: green });
+      drawText(g, "RUN HELD IN MEMORY", glass.x + 8, glass.y + 74, { colour: dim });
+    });
+  }
+
+  /** The game-over panel: a red-alert terminal. */
+  function drawGameOver(over: Extract<Overlay, { kind: "over" }>, t: number): void {
+    const { text: red, dim, edge } = TERMINAL.red;
+    g.fillStyle = "rgba(40, 0, 0, 0.35)";
     g.fillRect(0, 0, WORLD.width, WORLD.height);
-    text("SELECT LEVEL", 14, 16);
-    text("UP/DOWN + ENTER, 1-5 OR CLICK", 36, 7, WORLD.width / 2, COLOURS.dim);
-    for (const n of [1, 2, 3, 4, 5] as const) drawDoor(n, view);
-    button(SELECT_LAYOUT.reset, "R: RESET");
-    button(SELECT_LAYOUT.mute, view.muted ? "M: UNMUTE" : "M: MUTE");
-    if (view.confirmingReset) {
-      panel({ x: 30, y: 140, w: 180, h: 84 });
-      text("RESET ALL PROGRESS?", 152, 10, WORLD.width / 2, COLOURS.lock);
-      text("UNLOCKS, BESTS AND BADGE", 170, 7);
-      button(SELECT_LAYOUT.confirmYes, "Y: YES", COLOURS.lock);
-      button(SELECT_LAYOUT.confirmNo, "N: NO");
-    }
+    terminal(g, { x: 20, y: 100, w: 200, h: 146 }, "red", (glass) => {
+      const left = glass.x + 8;
+      const right = glass.x + glass.w - 8;
+      const blink = Math.floor(t * 3) % 2 === 0;
+      g.fillStyle = blink ? edge : TERMINAL.red.dim;
+      g.fillRect(glass.x, glass.y, glass.w, 13);
+      drawText(g, "!! RED ALERT !!", glass.x + glass.w / 2, glass.y + 4, { colour: PALETTE.white, align: "center" });
+      drawText(g, "> UNIT CRASHED", left, glass.y + 20, { colour: red });
+      drawText(g, "> SCORE", left, glass.y + 38, { colour: red });
+      drawText(g, String(over.score), right, glass.y + 34, { scale: 2, colour: PALETTE.white, align: "right" });
+      drawText(g, "> BEST", left, glass.y + 56, { colour: red });
+      drawText(g, String(over.best), right, glass.y + 52, { scale: 2, colour: red, align: "right" });
+      if (over.newBest) drawText(g, "NEW!", right - 26, glass.y + 56, { colour: PALETTE.haze, align: "right" });
+      if (over.unlocked) {
+        drawText(g, `> LEVEL ${over.unlocked} UNLOCKED`, left, glass.y + 76, { colour: TERMINAL.green.text });
+      } else if (over.badge) {
+        drawText(g, "> BADGE EARNED", left, glass.y + 76, { colour: COLOURS.badge });
+      }
+      g.fillStyle = dim;
+      g.fillRect(left, glass.y + 92, glass.w - 16, 1);
+      drawText(g, "> SPACE: RETRY", left, glass.y + 100, { colour: red });
+      drawText(g, `> ESC: MENU${cursorBlink(t)}`, left, glass.y + 112, { colour: red });
+    });
+  }
+
+  function drawLoading(view: LoadingView, t: number): void {
+    menus.drawLoading(g, view, t);
+    present();
+  }
+
+  function drawTitle(view: LoadingView, t: number): void {
+    present(menus.drawTitle(g, view, t));
+  }
+
+  function drawSelect(view: SelectView, t: number): void {
+    menus.drawSelect(g, view, t);
     present();
   }
 
@@ -674,5 +646,5 @@ export function createRenderer(screen: HTMLCanvasElement): Renderer {
     };
   }
 
-  return { notice, draw, drawSelect, toWorld };
+  return { notice, draw, drawLoading, drawTitle, drawSelect, loadArt, toWorld };
 }

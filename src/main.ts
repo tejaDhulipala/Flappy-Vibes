@@ -1,13 +1,17 @@
 /**
- * App shell: a small state machine of screens (level select → playing ⇄
- * paused → game over), the fixed-timestep loop and input wiring. Physics
- * always advances in FIXED_DT steps, whatever the frame rate.
+ * App shell: a small state machine of screens (loading → title → level
+ * select → playing ⇄ paused → game over), the boot sequence, the
+ * fixed-timestep loop and input wiring. Physics always advances in FIXED_DT
+ * steps, whatever the frame rate.
  */
-import { FIXED_DT, levelConfig, type LevelNumber } from "./sim/config";
+import { FIXED_DT, LEVELS, levelConfig, type LevelNumber } from "./sim/config";
 import { createSimulation, type SimEvent, type Simulation } from "./sim/simulation";
-import { browserStorage, createProgressStore } from "./progress";
-import { createRenderer, inRect, SELECT_LAYOUT, type Overlay } from "./render";
-import { createAudio } from "./audio";
+import { browserStorage, createProgressStore, type ProgressStore } from "./progress";
+import { createRenderer, type Overlay } from "./render";
+import { SELECT_LAYOUT, TITLE_SLAM_TIME, TITLE_TIME, type BootLine } from "./menus";
+import { inRect } from "./ui";
+import { loadFont } from "./font";
+import { createAudio, type Audio } from "./audio";
 
 /** Longest frame gap the loop will catch up on (e.g. after a tab switch). */
 const MAX_FRAME_TIME = 0.25;
@@ -18,17 +22,56 @@ const BANNER_TIME = 2.5;
 /** How long the crash effects and tumble play before the game-over panel, in seconds. */
 const CRASH_TIME = 1.1;
 
+/** The loading screen stays up at least this long, in seconds, so it doesn't just flash past. */
+const MIN_BOOT_TIME = 1.5;
+
 const screen = document.getElementById("screen") as HTMLCanvasElement;
 const renderer = createRenderer(screen);
-const store = createProgressStore(browserStorage());
-const audio = createAudio(store.progress.muted);
+// Both are set up by the boot sequence, before any screen that uses them.
+let store: ProgressStore;
+let audio: Audio;
+
+/**
+ * The real loading work, run in order behind the boot log. Each step's line
+ * reads "> LOADING <label> ... OK" once it has finished.
+ */
+const BOOT_STEPS: { label: string; run: () => void | Promise<void> }[] = [
+  {
+    label: "PIXEL FONT",
+    run: async () => {
+      await document.fonts?.ready.catch(() => undefined);
+      loadFont();
+    },
+  },
+  { label: "SAVE DATA", run: () => void (store = createProgressStore(browserStorage())) },
+  {
+    label: "SOUND CHIP",
+    run: () => {
+      audio = createAudio(store.progress.muted);
+      audio.prepare();
+    },
+  },
+  { label: "FACTORY ART", run: () => renderer.loadArt() },
+  {
+    // Dry-runs every level's simulation once, so a broken config shows up here.
+    label: "FLAPPER.EXE",
+    run: () => LEVELS.forEach((config) => void createSimulation(config, 1).step({ flaps: [] })),
+  },
+];
 
 type Screen =
-  | { kind: "select"; cursor: LevelNumber; confirmingReset: boolean }
+  | { kind: "loading" }
+  /** The title slam; `start` is when it began, in seconds. */
+  | { kind: "title"; start: number }
+  /** `deniedAt` is when a locked door was last tried, in seconds. */
+  | { kind: "select"; cursor: LevelNumber; confirmingReset: boolean; deniedAt: number }
   /** A level is on screen: waiting for the first flap, flying, paused or crashed. */
   | { kind: "play"; overlay: Overlay };
 
-let current: Screen = { kind: "select", cursor: 1, confirmingReset: false };
+let current: Screen = { kind: "loading" };
+const bootLines: BootLine[] = [];
+let booted = false;
+const bootStart = performance.now() / 1000;
 let level: LevelNumber = 1;
 let sim: Simulation;
 /** Seconds since the crash, for the crash effects and then the retry delay. */
@@ -47,10 +90,41 @@ let bannerLeft = 0;
 
 const LEVEL_NUMBERS: readonly LevelNumber[] = [1, 2, 3, 4, 5];
 
-function startLevel(n: LevelNumber): void {
-  if (!store.isUnlocked(n)) return;
+const seconds = () => performance.now() / 1000;
+
+/**
+ * Runs the boot steps one after another, logging each. Steps are spaced
+ * out over the minimum boot time so each line can be read, but the log and
+ * progress bar only ever move when a step has really finished.
+ */
+async function boot(): Promise<void> {
+  for (let i = 0; i < BOOT_STEPS.length; i++) {
+    const startAt = bootStart + (i * MIN_BOOT_TIME) / BOOT_STEPS.length;
+    while (seconds() < startAt) await new Promise(requestAnimationFrame);
+    const line: BootLine = { label: BOOT_STEPS[i].label, done: false };
+    bootLines.push(line);
+    await new Promise(requestAnimationFrame);
+    await BOOT_STEPS[i].run();
+    line.done = true;
+  }
+  booted = true;
+}
+
+function bootView() {
+  const done = bootLines.filter((l) => l.done).length;
+  return { lines: bootLines, total: BOOT_STEPS.length, progress: done / BOOT_STEPS.length };
+}
+
+function toSelect(cursor: LevelNumber = 1): void {
+  current = { kind: "select", cursor, confirmingReset: false, deniedAt: -Infinity };
+}
+
+/** Starts a level, or returns false if it's locked. */
+function startLevel(n: LevelNumber): boolean {
+  if (!store.isUnlocked(n)) return false;
   level = n;
   newRun();
+  return true;
 }
 
 function newRun(): void {
@@ -64,7 +138,7 @@ function newRun(): void {
 }
 
 function toMenu(): void {
-  current = { kind: "select", cursor: level, confirmingReset: false };
+  toSelect(level);
 }
 
 /**
@@ -143,11 +217,21 @@ function flapperFor(input: "Space" | "ArrowUp" | "click"): number | undefined {
   return undefined;
 }
 
+/** Enters the highlighted door, or flashes "ACCESS DENIED" if it's locked. */
+function enterDoor(s: Extract<Screen, { kind: "select" }>): void {
+  if (!startLevel(s.cursor)) s.deniedAt = seconds();
+}
+
+/** Skips the rest of the title once it has slammed down. */
+function skipTitle(): void {
+  if (current.kind === "title" && seconds() - current.start >= TITLE_SLAM_TIME) toSelect();
+}
+
 function selectKey(code: string, s: Extract<Screen, { kind: "select" }>): void {
   if (s.confirmingReset) {
     if (code === "KeyY" || code === "Enter") {
       store.reset();
-      current = { kind: "select", cursor: 1, confirmingReset: false };
+      toSelect(1);
     } else if (code === "KeyN" || code === "Escape") {
       s.confirmingReset = false;
     }
@@ -156,13 +240,13 @@ function selectKey(code: string, s: Extract<Screen, { kind: "select" }>): void {
   const digit = code.startsWith("Digit") ? Number(code.slice(5)) : NaN;
   if (LEVEL_NUMBERS.includes(digit as LevelNumber)) {
     s.cursor = digit as LevelNumber;
-    startLevel(s.cursor);
+    enterDoor(s);
   } else if (code === "ArrowUp") {
     s.cursor = Math.max(1, s.cursor - 1) as LevelNumber;
   } else if (code === "ArrowDown") {
     s.cursor = Math.min(5, s.cursor + 1) as LevelNumber;
   } else if (code === "Enter" || code === "Space") {
-    startLevel(s.cursor);
+    enterDoor(s);
   } else if (code === "KeyR") {
     s.confirmingReset = true;
   }
@@ -195,8 +279,12 @@ function playKey(code: string, overlay: Overlay): void {
 
 window.addEventListener("keydown", (e) => {
   if (e.code === "Space" || e.code === "ArrowUp" || e.code === "ArrowDown") e.preventDefault();
-  if (e.repeat) return;
+  if (e.repeat || current.kind === "loading") return;
   audio.wake();
+  if (current.kind === "title") {
+    skipTitle();
+    return;
+  }
   if (e.code === "KeyM") {
     toggleMute();
     return;
@@ -213,8 +301,12 @@ window.addEventListener("mousemove", (e) => {
 });
 
 window.addEventListener("mousedown", (e) => {
-  if (e.button !== 0) return;
+  if (e.button !== 0 || current.kind === "loading") return;
   audio.wake();
+  if (current.kind === "title") {
+    skipTitle();
+    return;
+  }
   if (current.kind === "play") {
     const flapper = flapperFor("click");
     if (flapper !== undefined) flap(flapper);
@@ -238,7 +330,7 @@ window.addEventListener("mousedown", (e) => {
   const clicked = LEVEL_NUMBERS.find((n) => inRect(SELECT_LAYOUT.door(n), x, y));
   if (clicked) {
     s.cursor = clicked;
-    startLevel(clicked);
+    enterDoor(s);
   }
 });
 
@@ -299,17 +391,32 @@ function frame(now: number): void {
     }
   }
 
-  if (current.kind === "select") {
-    renderer.drawSelect({
-      progress: store.progress,
-      cursor: current.cursor,
-      confirmingReset: current.confirmingReset,
-      muted: audio.muted,
-    });
+  const t = now / 1000;
+  if (current.kind === "loading" && booted && t - bootStart >= MIN_BOOT_TIME) {
+    current = { kind: "title", start: t };
+  }
+  if (current.kind === "title" && t - current.start >= TITLE_TIME) toSelect();
+
+  if (current.kind === "loading") {
+    renderer.drawLoading(bootView(), t - bootStart);
+  } else if (current.kind === "title") {
+    renderer.drawTitle(bootView(), t - current.start);
+  } else if (current.kind === "select") {
+    renderer.drawSelect(
+      {
+        progress: store.progress,
+        cursor: current.cursor,
+        confirmingReset: current.confirmingReset,
+        muted: audio.muted,
+        deniedFor: t - current.deniedAt,
+      },
+      t,
+    );
   } else {
     renderer.draw(sim.state, current.overlay, level, banner, audio.muted);
   }
   requestAnimationFrame(frame);
 }
 
+void boot();
 requestAnimationFrame(frame);

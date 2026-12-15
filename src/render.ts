@@ -19,7 +19,7 @@ const COLOURS = {
 export type Overlay = "ready" | "playing" | "over";
 
 export interface Renderer {
-  draw(state: SimState, overlay: Overlay): void;
+  draw(state: SimState, overlay: Overlay, level: number): void;
 }
 
 export function createRenderer(screen: HTMLCanvasElement): Renderer {
@@ -53,7 +53,7 @@ export function createRenderer(screen: HTMLCanvasElement): Renderer {
     g.fillText(s, WORLD.width / 2, y);
   }
 
-  function draw(state: SimState, overlay: Overlay): void {
+  function draw(state: SimState, overlay: Overlay, level: number): void {
     g.fillStyle = COLOURS.sky;
     g.fillRect(0, 0, WORLD.width, WORLD.height);
 
@@ -83,7 +83,11 @@ export function createRenderer(screen: HTMLCanvasElement): Renderer {
     }
 
     text(String(state.score), 12, 24);
-    if (overlay === "ready") text("SPACE / UP / CLICK", 210, 10);
+    if (overlay === "ready") {
+      text(`LEVEL ${level}`, 190, 12);
+      text("SPACE / UP / CLICK", 210, 10);
+      text("KEYS 1-5: SWITCH LEVEL", 226, 8);
+    }
     if (overlay === "over") {
       text("CRASHED", 140, 16);
       text("SPACE TO RETRY", 162, 10);

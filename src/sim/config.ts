@@ -24,13 +24,32 @@ export interface WindTwist {
 }
 
 /**
+ * L4's twist: pipes flicker and jitter on screen, but only visually; their
+ * hitboxes never move. Glitching is strongest far from the flapper and fades
+ * to nothing as a pipe gets close. Distances are horizontal, in px.
+ */
+export interface GlitchTwist {
+  kind: "glitch";
+  /** Distance at or under which a pipe doesn't glitch at all. */
+  calmDistance: number;
+  /** Distance at or over which a pipe glitches at full intensity. */
+  fullDistance: number;
+  /** Largest sideways display jitter at full intensity. */
+  maxJitterX: number;
+  /** Largest vertical display jitter at full intensity. */
+  maxJitterY: number;
+  /** Chance per step that a pipe at full intensity flickers out of view. */
+  flickerChance: number;
+}
+
+/**
  * Each level adds at most one twist on top of its physics, chosen by `kind`.
- * L4–L5 parameters are placeholders until their own tickets tune them.
+ * L5 parameters are placeholders until its own ticket tunes them.
  */
 export type Twist =
   | { kind: "none" }
   | WindTwist
-  | { kind: "glitch" }
+  | GlitchTwist
   | { kind: "dual" };
 
 /**
@@ -130,7 +149,18 @@ export const LEVELS: readonly LevelConfig[] = [
       tailwindStrength: [30, 55],
     },
   },
-  { ...NORMAL_LEVEL, level: 4, twist: { kind: "glitch" } },
+  {
+    ...NORMAL_LEVEL,
+    level: 4,
+    twist: {
+      kind: "glitch",
+      calmDistance: 30,
+      fullDistance: 110,
+      maxJitterX: 6,
+      maxJitterY: 10,
+      flickerChance: 0.25,
+    },
+  },
   { ...NORMAL_LEVEL, level: 5, twist: { kind: "dual" }, flapperCount: 2 },
 ];
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { FIXED_DT, NORMAL_LEVEL, WORLD, type LevelConfig } from "./config";
+import { FIXED_DT, NORMAL_LEVEL, UNLOCK_SCORE, WORLD, type LevelConfig } from "./config";
 import {
   createSimulation,
   type SimEvent,
@@ -166,5 +166,26 @@ describe("simulation: determinism", () => {
     const a = createSimulation(NORMAL_LEVEL, 1).state.pipes.map((p) => p.gapTop);
     const b = createSimulation(NORMAL_LEVEL, 2).state.pipes.map((p) => p.gapTop);
     expect(a).not.toEqual(b);
+  });
+});
+
+describe("simulation: unlock threshold", () => {
+  it("emits one unlock event when the score reaches 15, and the run keeps going", () => {
+    const sim = createSimulation(NORMAL_LEVEL, 7);
+    const events = runAutopilot(sim, 60);
+    expect(sim.state.alive).toBe(true);
+    expect(sim.state.score).toBeGreaterThan(UNLOCK_SCORE);
+    const unlocks = events.filter((e) => e.type === "unlock");
+    expect(unlocks).toEqual([{ type: "unlock", score: UNLOCK_SCORE }]);
+    // It arrives in the same step as the 15th point.
+    const at = events.findIndex((e) => e.type === "unlock");
+    expect(events[at - 1]).toEqual({ type: "score", score: UNLOCK_SCORE });
+  });
+
+  it("does not emit an unlock event below 15", () => {
+    const sim = createSimulation(NORMAL_LEVEL, 7);
+    const events = runAutopilot(sim, 20);
+    expect(sim.state.score).toBeLessThan(UNLOCK_SCORE);
+    expect(events.some((e) => e.type === "unlock")).toBe(false);
   });
 });

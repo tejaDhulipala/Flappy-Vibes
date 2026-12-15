@@ -99,6 +99,9 @@ export const WORLD = {
 /** Physics advances in steps of exactly this many seconds. */
 export const FIXED_DT = 1 / 60;
 
+/** Scoring this many in one run of level N unlocks N+1 (or the badge on L5). */
+export const UNLOCK_SCORE = 15;
+
 /** L2, Normal: the plain game at normal speed. L3–L5 build on it. */
 export const NORMAL_LEVEL: LevelConfig = {
   level: 2,

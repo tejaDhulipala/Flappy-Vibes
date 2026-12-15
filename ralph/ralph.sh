@@ -48,7 +48,9 @@ for ((i = 1; i <= MAX_ITERATIONS; i++)); do
 
   # setsid gives the agent its own process group, so killing it also kills
   # anything it spawned (dev servers, test watchers).
-  setsid claude -p "$PROMPT" \
+  # RALPH_AGENT=1 tells the project hook this is a loop agent, which may not
+  # push main.
+  RALPH_AGENT=1 setsid claude -p "$PROMPT" \
     --dangerously-skip-permissions \
     --output-format stream-json --verbose \
     "${MODEL_ARGS[@]}" >"$FIFO" 2>>"${log%.jsonl}.stderr" &

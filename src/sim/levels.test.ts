@@ -65,7 +65,8 @@ describe("L2+: deadly floor, no ceiling", () => {
     it(`L${n}: touching the floor ends the run`, () => {
       const sim = createSimulation(levelConfig(n), 1);
       const events = stepFor(sim, 3);
-      expect(events).toContainEqual({ type: "crash", flapper: 0, cause: "floor" });
+      // In L5 whichever flapper lands first ends the run.
+      expect(events).toContainEqual(expect.objectContaining({ type: "crash", cause: "floor" }));
       expect(sim.state.alive).toBe(false);
     });
   }

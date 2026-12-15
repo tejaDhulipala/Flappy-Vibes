@@ -1,7 +1,7 @@
 /**
  * Shared pixel-art building blocks: the palette, pixel sprites defined as
- * string grids, a tiny pixel font for factory signage, and helpers. Every
- * sprite is drawn in code; there are no image files.
+ * string grids and helpers. Every sprite is drawn in code; there are no
+ * image files. Text uses the pixel font in `font.ts`.
  */
 
 /**
@@ -144,42 +144,4 @@ export function gptSprite(): Sprite {
 export const ASTERISK_SIZE = 5;
 export function asteriskSprite(): Sprite {
   return makeSprite(["O.O.O", ".OOO.", "OOOOO", ".OOO.", "O.O.O"], { O: PALETTE.claude });
-}
-
-/** A 3×5 pixel font, just big enough for the factory's signage. */
-const GLYPHS: Record<string, readonly string[]> = {
-  A: [".X.", "X.X", "XXX", "X.X", "X.X"],
-  E: ["XXX", "X..", "XX.", "X..", "XXX"],
-  G: [".XX", "X..", "X.X", "X.X", ".XX"],
-  I: ["XXX", ".X.", ".X.", ".X.", "XXX"],
-  K: ["X.X", "X.X", "XX.", "X.X", "X.X"],
-  L: ["X..", "X..", "X..", "X..", "XXX"],
-  R: ["XX.", "X.X", "XX.", "X.X", "X.X"],
-  S: [".XX", "X..", ".X.", "..X", "XX."],
-  T: ["XXX", ".X.", ".X.", ".X.", ".X."],
-  y: ["...", "X.X", "X.X", ".X.", "X.."],
-  " ": ["...", "...", "...", "...", "..."],
-};
-
-/** Width in px of `text` drawn with `pixelText` at `scale`. */
-export const pixelTextWidth = (text: string, scale: number) => (text.length * 4 - 1) * scale;
-
-/** Draws signage text in the pixel font, each font pixel `scale` px square. */
-export function pixelText(
-  g: CanvasRenderingContext2D,
-  text: string,
-  x: number,
-  y: number,
-  scale: number,
-  colour: string,
-): void {
-  g.fillStyle = colour;
-  [...text].forEach((ch, i) => {
-    const glyph = GLYPHS[ch] ?? GLYPHS[" "];
-    glyph.forEach((row, gy) => {
-      for (let gx = 0; gx < row.length; gx++) {
-        if (row[gx] === "X") g.fillRect(x + (i * 4 + gx) * scale, y + gy * scale, scale, scale);
-      }
-    });
-  });
 }

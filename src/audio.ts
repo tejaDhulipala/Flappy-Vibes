@@ -13,17 +13,32 @@ export interface Audio {
   crash(): void;
   /** Reaching 15: a rising-and-falling factory siren. */
   unlock(): void;
+  /**
+   * Sets up the sound chip ahead of time: generates the noise samples the
+   * crash uses. Call while loading; `wake` does it too if it hasn't run.
+   */
+  prepare(): void;
   /** Creates or resumes the audio context; call from a user gesture. */
   wake(): void;
   muted: boolean;
 }
 
 const MASTER_VOLUME = 0.35;
+/** Sample rate and length of the generated noise. */
+const NOISE_RATE = 44100;
+const NOISE_SECONDS = 0.5;
 
 export function createAudio(muted: boolean): Audio {
   let ctx: AudioContext | null = null;
   let master: GainNode | null = null;
   let noise: AudioBuffer | null = null;
+  let noiseSamples: Float32Array<ArrayBuffer> | null = null;
+
+  function prepare(): void {
+    if (noiseSamples) return;
+    noiseSamples = new Float32Array(NOISE_RATE * NOISE_SECONDS);
+    for (let i = 0; i < noiseSamples.length; i++) noiseSamples[i] = Math.random() * 2 - 1;
+  }
 
   function wake(): void {
     try {
@@ -32,9 +47,9 @@ export function createAudio(muted: boolean): Audio {
         master = ctx.createGain();
         master.gain.value = MASTER_VOLUME;
         master.connect(ctx.destination);
-        noise = ctx.createBuffer(1, ctx.sampleRate * 0.5, ctx.sampleRate);
-        const data = noise.getChannelData(0);
-        for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+        prepare();
+        noise = ctx.createBuffer(1, noiseSamples!.length, NOISE_RATE);
+        noise.copyToChannel(noiseSamples!, 0);
       }
       if (ctx.state === "suspended") void ctx.resume();
     } catch {
@@ -80,6 +95,7 @@ export function createAudio(muted: boolean): Audio {
 
   const audio: Audio = {
     muted,
+    prepare,
     wake,
 
     flap(flapper) {

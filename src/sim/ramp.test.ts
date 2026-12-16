@@ -81,10 +81,6 @@ describe("difficulty ramp: each level's own challenge", () => {
     expect(later.secondJumpChance).toBeGreaterThan(start.secondJumpChance);
     expect(later.settleDistance).toBeLessThan(start.settleDistance);
   });
-
-  it("L5: gaps jump further from one pipe pair to the next", () => {
-    expect(levelAt(levelConfig(5), 30).maxGapShift).toBeGreaterThan(levelConfig(5).maxGapShift);
-  });
 });
 
 describe("difficulty ramp: in play", () => {

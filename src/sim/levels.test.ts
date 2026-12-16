@@ -28,16 +28,15 @@ describe("level configs", () => {
     expect(l1.pipeSpacing).toBeGreaterThan(l2.pipeSpacing);
   });
 
-  it("keeps L3–L5 on L2's physics at every score, apart from their own twist", () => {
+  it("keeps L3 and L4 on L2's difficulty, and L5 on L1's, at every score", () => {
     const physics = (n: LevelNumber, score: number) => {
-      // L5's own challenge is gaps that shift further, so that ramps separately.
-      const { level: _l, twist: _t, flapperCount: _f, ramp: _r, maxGapShift: _m, ...rest } = levelAt(levelConfig(n), score);
+      const { level: _l, twist: _t, flapperCount: _f, ramp: _r, ...rest } = levelAt(levelConfig(n), score);
       return rest;
     };
     for (const score of [0, 5, 15, 30, 100]) {
-      for (const n of [3, 4, 5] as const) expect(physics(n, score)).toEqual(physics(2, score));
+      for (const n of [3, 4] as const) expect(physics(n, score)).toEqual(physics(2, score));
+      expect(physics(5, score)).toEqual(physics(1, score));
     }
-    for (const n of [3, 4, 5] as const) expect(levelConfig(n).maxGapShift).toBe(levelConfig(2).maxGapShift);
   });
 });
 
@@ -64,12 +63,11 @@ describe("L1: safe floor and ceiling", () => {
   });
 });
 
-describe("L2+: deadly floor, no ceiling", () => {
-  for (const n of [2, 3, 4, 5] as const) {
+describe("L2–L4: deadly floor, no ceiling", () => {
+  for (const n of [2, 3, 4] as const) {
     it(`L${n}: touching the floor ends the run`, () => {
       const sim = createSimulation(levelConfig(n), 1);
       const events = stepFor(sim, 3);
-      // In L5 whichever flapper lands first ends the run.
       expect(events).toContainEqual(expect.objectContaining({ type: "crash", cause: "floor" }));
       expect(sim.state.alive).toBe(false);
     });

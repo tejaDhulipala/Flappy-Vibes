@@ -55,7 +55,7 @@ export interface GlitchTwist {
 
 /**
  * Each level adds at most one twist on top of its physics, chosen by `kind`.
- * L5's `dual` twist has no parameters: it is the L2 baseline with two flappers.
+ * L5's `dual` twist has no parameters: it is L1 with two flappers.
  */
 export type Twist =
   | { kind: "none" }
@@ -73,7 +73,7 @@ export interface Ramp {
   halfwayScore: number;
   /** The hardest the level ever gets. `twist` must be the level's own kind. */
   limit: Pick<LevelConfig, "scrollSpeed" | "gapSize" | "pipeSpacing"> &
-    Partial<Pick<LevelConfig, "maxGapShift" | "twist">>;
+    Partial<Pick<LevelConfig, "twist">>;
 }
 
 /**
@@ -128,7 +128,7 @@ export const FIXED_DT = 1 / 60;
 /** Scoring this many in one run of level N unlocks N+1 (or the badge on L5). */
 export const UNLOCK_SCORE = 15;
 
-/** L2, Normal: the plain game. L3–L5 are built from it, so changing it changes them too. */
+/** L2, Normal: the plain game. L3 and L4 are built from it, so changing it changes them too. */
 const NORMAL_LEVEL = {
   level: 2,
   twist: { kind: "none" },
@@ -147,7 +147,10 @@ const NORMAL_LEVEL = {
   ramp: { halfwayScore: 15, limit: { scrollSpeed: 172, gapSize: 54, pipeSpacing: 100 } },
 } satisfies LevelConfig;
 
-/** L1, Easy: slower than L2, ~30% wider gaps, gentler gravity, more space, safe bounds. */
+/**
+ * L1, Easy: slower than L2, ~30% wider gaps, gentler gravity, more space, safe
+ * bounds. L5 is built from it, so changing it changes L5 too.
+ */
 const EASY_LEVEL: LevelConfig = {
   ...NORMAL_LEVEL,
   level: 1,
@@ -165,24 +168,19 @@ const EASY_LEVEL: LevelConfig = {
 };
 
 /**
- * A level above L2: L2 itself, ramp and all, plus a twist. `limit` is how far
- * the level's own challenge intensifies; everything else always follows L2.
+ * L2 itself, ramp and all, plus a twist. `limit` is how far the twist
+ * intensifies; everything else always follows L2.
  */
-function aboveNormal(
-  level: LevelNumber,
-  twist: Twist,
-  limit: Pick<Ramp["limit"], "twist" | "maxGapShift">,
-  flapperCount = 1,
-): LevelConfig {
+function normalWithTwist(level: LevelNumber, twist: Twist, limit: Pick<Ramp["limit"], "twist">): LevelConfig {
   const ramp = { ...NORMAL_LEVEL.ramp, limit: { ...NORMAL_LEVEL.ramp.limit, ...limit } };
-  return { ...NORMAL_LEVEL, level, twist, flapperCount, ramp };
+  return { ...NORMAL_LEVEL, level, twist, ramp };
 }
 
 /** Every level, in order. */
 export const LEVELS: readonly LevelConfig[] = [
   EASY_LEVEL,
   NORMAL_LEVEL,
-  aboveNormal(
+  normalWithTwist(
     3,
     {
       kind: "wind",
@@ -203,7 +201,7 @@ export const LEVELS: readonly LevelConfig[] = [
       },
     },
   ),
-  aboveNormal(
+  normalWithTwist(
     4,
     {
       kind: "glitch",
@@ -232,7 +230,7 @@ export const LEVELS: readonly LevelConfig[] = [
       },
     },
   ),
-  aboveNormal(5, { kind: "dual" }, { maxGapShift: 115 }, 2),
+  { ...EASY_LEVEL, level: 5, twist: { kind: "dual" }, flapperCount: 2 },
 ];
 
 export function levelConfig(level: LevelNumber): LevelConfig {

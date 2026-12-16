@@ -72,19 +72,18 @@ describe("L5 two flappers", () => {
     }
   });
 
-  it("ends the run when only one flapper hits the floor", () => {
+  it("lets one flapper rest on the floor while the other flies, as in L1", () => {
     for (const [faller, flier] of [[0, 1], [1, 0]]) {
       const sim = createSimulation(L5, 1);
-      const events = run(sim, 4, (s) => {
+      const events = run(sim, 3, (s) => {
         const flaps = [false, false];
         flaps[flier] = aim(s, flier);
         return { flaps };
       });
-      expect(sim.state.alive).toBe(false);
-      expect(events.filter((e) => e.type === "crash")).toEqual([
-        { type: "crash", flapper: faller, cause: "floor" },
-      ]);
-      expect(sim.state.flappers[faller].alive).toBe(false);
+      expect(events.filter((e) => e.type === "crash")).toEqual([]);
+      expect(sim.state.alive).toBe(true);
+      const f = sim.state.flappers[faller];
+      expect(f.y + f.height).toBeCloseTo(WORLD.floorY);
     }
   });
 
@@ -109,7 +108,7 @@ describe("L5 two flappers", () => {
     for (let seed = 1; seed <= 5; seed++) {
       const sim = createSimulation(L5, seed);
       // A lone flapper on the same pipes, given Claude's inputs, for comparison.
-      const alone = createSimulation(levelConfig(2), seed);
+      const alone = createSimulation({ ...L5, flapperCount: 1 }, seed);
       let harmlessOverlaps = 0;
       // Claude aims for the gaps and GPT chases Claude's height, so they keep overlapping.
       for (let i = 0; i < 20 / FIXED_DT && sim.state.alive; i++) {
@@ -131,7 +130,9 @@ describe("L5 two flappers", () => {
 
   it("drops both wrecks to the floor after the run ends", () => {
     const sim = createSimulation(L5, 1);
-    run(sim, 4, (s) => ({ flaps: [false, aim(s, 1)] }));
+    // Claude sits on the floor until the first pipe hits it.
+    run(sim, 10, (s) => ({ flaps: [false, aim(s, 1)] }));
+    expect(sim.state.alive).toBe(false);
     for (let i = 0; i < 300; i++) sim.step({ flaps: [true, true] });
     for (const f of sim.state.flappers) expect(f.y + f.height).toBeCloseTo(WORLD.floorY);
   });

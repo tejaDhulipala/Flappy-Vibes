@@ -23,6 +23,7 @@ export interface FlapperState {
 
 /**
  * How a pipe pair is drawn in L4. Purely visual: collisions never use it.
+ * The gap's real jumps move `gapTop` and `gapBottom` instead.
  * Outside L4 it is always intensity 0, no offset, visible.
  */
 export interface PipeGlitch {
@@ -39,7 +40,8 @@ const NO_GLITCH: PipeGlitch = { intensity: 0, offsetX: 0, offsetY: 0, visible: t
 
 /**
  * A pipe pair. The top pipe reaches up forever; the bottom pipe reaches the floor.
- * `x`, `width`, `gapTop` and `gapBottom` are the true hitbox.
+ * `x`, `width`, `gapTop` and `gapBottom` are the true hitbox. In L4 the gap can
+ * jump while the pair is still far from the flapper.
  */
 export interface PipeState {
   id: number;
@@ -237,13 +239,60 @@ function createGlitch(currentTwist: () => GlitchTwist, random: () => number) {
   };
 }
 
+/** Furthest distance from the flapper a gap jumps at, so the jump happens in view. */
+const JUMP_DISTANCE = 155;
+
+/** A gap's next jump: where its centre goes once the pipe is `distance` away. */
+interface GapJump {
+  distance: number;
+  centre: number;
+}
+
+/**
+ * The glitch twist's real gap jumps. Given where a pipe's gap must end up, plans
+ * where it starts and the jumps that take it there, all before it settles.
+ */
+function createGapJumps(currentTwist: () => GlitchTwist, random: () => number) {
+  return (final: number, gapSize: number, minCentre: number, maxCentre: number): { start: number; jumps: GapJump[] } => {
+    const twist = currentTwist();
+    if (random() >= twist.jumpChance) return { start: final, jumps: [] };
+    const [minSize, maxSize] = twist.jumpSize;
+
+    /** Somewhere a jump away from `centre`, in whichever direction has room. */
+    function jumpFrom(centre: number): number {
+      const size = (minSize + random() * (maxSize - minSize)) * gapSize;
+      const up = centre - size;
+      const down = centre + size;
+      if (up < minCentre && down > maxCentre) return centre - minCentre > maxCentre - centre ? minCentre : maxCentre;
+      if (up < minCentre) return down;
+      if (down > maxCentre) return up;
+      return random() < 0.5 ? up : down;
+    }
+
+    // Planned backwards from the final position. With two jumps, each gets half the stretch.
+    const count = random() < twist.secondJumpChance ? 2 : 1;
+    const stretch = (JUMP_DISTANCE - twist.settleDistance) / count;
+    const jumps: GapJump[] = [];
+    let centre = final;
+    for (let i = 0; i < count; i++) {
+      jumps.unshift({ distance: twist.settleDistance + (i + random()) * stretch, centre });
+      centre = jumpFrom(centre);
+    }
+    return { start: centre, jumps };
+  };
+}
+
 export function createSimulation(config: LevelConfig, seed: number): Simulation {
   const random = createRng(seed);
   // The level as it plays right now: it ramps up each time a point is scored.
   let now = config;
   // The wind gets its own generator so gusts don't change the pipe layout.
   const wind = config.twist.kind === "wind" ? createWind(() => now.twist as WindTwist, () => now.scrollSpeed, createRng(seed ^ 0x5eed)) : NO_WIND;
-  // So does the glitch, so it can never change anything but how pipes look.
+  // So does each half of the glitch, so neither changes where gaps end up.
+  const planJumps =
+    config.twist.kind === "glitch" ? createGapJumps(() => now.twist as GlitchTwist, createRng(seed ^ 0x9a9)) : undefined;
+  /** Jumps still to come, by pipe id. */
+  const gapJumps = new Map<number, GapJump[]>();
   const glitch = config.twist.kind === "glitch" ? createGlitch(() => now.twist as GlitchTwist, createRng(seed ^ 0x611c)) : undefined;
 
   // Flappers never interact with each other: each only meets pipes and bounds.
@@ -270,12 +319,16 @@ export function createSimulation(config: LevelConfig, seed: number): Simulation 
     const hi = lastCentre === undefined ? maxCentre : Math.min(maxCentre, lastCentre + maxGapShift);
     const centre = lo + random() * (hi - lo);
     lastCentre = centre;
+    const id = nextPipeId++;
+    const plan = planJumps?.(centre, gapSize, minCentre, maxCentre);
+    if (plan) gapJumps.set(id, plan.jumps);
+    const start = plan ? plan.start : centre;
     pipes.push({
-      id: nextPipeId++,
+      id,
       x,
       width: config.pipeWidth,
-      gapTop: centre - gapSize / 2,
-      gapBottom: centre + gapSize / 2,
+      gapTop: start - gapSize / 2,
+      gapBottom: start + gapSize / 2,
       passed: false,
       glitch: { ...NO_GLITCH },
     });
@@ -287,7 +340,21 @@ export function createSimulation(config: LevelConfig, seed: number): Simulation 
     while (pipes[pipes.length - 1].x < WORLD.width) {
       spawnPipe(pipes[pipes.length - 1].x + now.pipeSpacing);
     }
-    while (pipes.length > 0 && pipes[0].x + pipes[0].width < 0) pipes.shift();
+    while (pipes.length > 0 && pipes[0].x + pipes[0].width < 0) gapJumps.delete(pipes.shift()!.id);
+  }
+
+  /** Moves the gaps of pipes that have come close enough for their next jump. */
+  function jumpGaps(): void {
+    const front = Math.max(...flappers.map((f) => f.x + f.width));
+    for (const p of pipes) {
+      const jumps = gapJumps.get(p.id);
+      while (jumps?.length && p.x - front <= jumps[0].distance) {
+        const half = (p.gapBottom - p.gapTop) / 2;
+        const { centre } = jumps.shift()!;
+        p.gapTop = centre - half;
+        p.gapBottom = centre + half;
+      }
+    }
   }
 
   function hitsPipe(f: FlapperState, p: PipeState): boolean {
@@ -332,6 +399,7 @@ export function createSimulation(config: LevelConfig, seed: number): Simulation 
 
     for (const p of pipes) p.x -= scrollSpeed() * FIXED_DT;
     refillPipes();
+    jumpGaps();
 
     // Any one flapper crashing ends the run.
     flappers.forEach((f, i) => {

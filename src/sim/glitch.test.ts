@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { FIXED_DT, WORLD, levelConfig } from "./config";
+import { FIXED_DT, WORLD, levelAt, levelConfig, type GlitchTwist } from "./config";
 import { createSimulation, type PipeState, type SimEvent, type SimState, type Simulation } from "./simulation";
 
 // Without its difficulty ramp; ramp.test.ts covers that.
 const L4 = { ...levelConfig(4), ramp: undefined };
+/** L4 as hard as it ever gets. */
+const HARDEST = { ...levelAt(levelConfig(4), 1e6), ramp: undefined };
 /** L4 with the glitching switched off. */
 const PLAIN = { ...L4, twist: { kind: "none" } } as const;
 
@@ -31,8 +33,6 @@ function record(sim: Simulation, seconds: number, input = autopilotInput): Sampl
   return samples;
 }
 
-const hitbox = ({ id, x, width, gapTop, gapBottom, passed }: PipeState) => ({ id, x, width, gapTop, gapBottom, passed });
-
 /** Horizontal distance between a pipe and the flapper; 0 once they overlap. */
 function distance(state: SimState, p: PipeState): number {
   const f = state.flappers[0];
@@ -41,26 +41,67 @@ function distance(state: SimState, p: PipeState): number {
 
 const SEEDS = [1, 2, 3, 4, 5, 6];
 
-describe("L4 glitch: hitboxes never move", () => {
-  it("plays out exactly like the same level without glitching, for the same seed and inputs", () => {
-    for (const seed of SEEDS) {
-      const glitchy = record(createSimulation(L4, seed), 30);
-      const plain = record(createSimulation(PLAIN, seed), 30);
-      expect(glitchy.length).toBe(plain.length);
-      for (let i = 0; i < plain.length; i++) {
-        expect(glitchy[i].events).toEqual(plain[i].events);
-        expect(glitchy[i].state.flappers).toEqual(plain[i].state.flappers);
-        expect(glitchy[i].state.pipes.map(hitbox)).toEqual(plain[i].state.pipes.map(hitbox));
+const gapSize = (p: PipeState) => p.gapBottom - p.gapTop;
+
+/** Every jump of a gap between one step and the next, and how far its pipe was at the time. */
+function jumps(samples: Sample[]) {
+  const found: { id: number; size: number; distance: number }[] = [];
+  for (let i = 1; i < samples.length; i++) {
+    for (const p of samples[i].state.pipes) {
+      const before = samples[i - 1].state.pipes.find((q) => q.id === p.id);
+      if (!before || before.gapTop === p.gapTop) continue;
+      expect(gapSize(p)).toBeCloseTo(gapSize(before));
+      found.push({ id: p.id, size: Math.abs(p.gapTop - before.gapTop) / gapSize(p), distance: distance(samples[i].state, p) });
+    }
+  }
+  return found;
+}
+
+describe("L4 glitch: gaps really jump", () => {
+  // At the start of the level and at its very hardest.
+  for (const [name, config] of [["at the start", L4], ["at its limit", HARDEST]] as const) {
+    const twist = config.twist as GlitchTwist;
+    const perSeed = Array.from({ length: 30 }, (_, i) => jumps(record(createSimulation(config, i + 1), 30)));
+    const all = perSeed.flat();
+
+    it(`moves gaps by up to a whole gap length, in view, ${name}`, () => {
+      expect(all.length).toBeGreaterThan(40);
+      for (const j of all) {
+        expect(j.size).toBeLessThanOrEqual(1.0001);
+        expect(j.distance).toBeLessThan(WORLD.width - 76);
       }
+      expect(Math.max(...all.map((j) => j.size))).toBeGreaterThan(0.9);
+    });
+
+    it(`never moves a gap once its pipe is close, ${name}`, () => {
+      // A step's worth of scrolling can pass between the threshold and the jump.
+      for (const j of all) expect(j.distance).toBeGreaterThan(twist.settleDistance - config.scrollSpeed * FIXED_DT);
+      // Settled before the flapper has even cleared the pipe in front.
+      expect(twist.settleDistance).toBeGreaterThan(config.pipeSpacing - config.pipeWidth - 16);
+    });
+  }
+
+  it("always settles where the same level without glitching puts the gap", () => {
+    for (const seed of SEEDS) {
+      const settled = new Map<number, number>();
+      for (const { state } of record(createSimulation(L4, seed), 30)) {
+        for (const p of state.pipes) if (distance(state, p) === 0) settled.set(p.id, p.gapTop);
+      }
+      const plain = new Map<number, number>();
+      for (const { state } of record(createSimulation(PLAIN, seed), 30)) for (const p of state.pipes) plain.set(p.id, p.gapTop);
+      expect(settled.size).toBeGreaterThan(0);
+      for (const [id, gapTop] of settled) if (plain.has(id)) expect(gapTop).toBeCloseTo(plain.get(id)!);
     }
   });
 
-  it("crashes on the true hitbox, not the glitched display position", () => {
+  it("keeps every gap on screen wherever it jumps", () => {
     for (const seed of SEEDS) {
-      const glitchy = record(createSimulation(L4, seed), 10, (s) => ({ flaps: [s.tick % 8 === 0] }));
-      const plain = record(createSimulation(PLAIN, seed), 10, (s) => ({ flaps: [s.tick % 8 === 0] }));
-      expect(glitchy.length).toBe(plain.length);
-      expect(glitchy.at(-1)!.events).toEqual(plain.at(-1)!.events);
+      for (const { state } of record(createSimulation(L4, seed), 30)) {
+        for (const p of state.pipes) {
+          expect(p.gapTop).toBeGreaterThanOrEqual(L4.gapMargin - 0.001);
+          expect(p.gapBottom).toBeLessThanOrEqual(WORLD.floorY - L4.gapMargin + 0.001);
+        }
+      }
     }
   });
 });

@@ -25,12 +25,22 @@ export interface WindTwist {
 }
 
 /**
- * L4's twist: pipes flicker and jitter on screen, but only visually; their
- * hitboxes never move. Glitching is strongest far from the flapper and fades
- * to nothing as a pipe gets close. Distances are horizontal, in px.
+ * L4's twist. Two things happen to a pipe while it is far from the flapper:
+ * its gap really jumps up or down, hitbox and all, and it flickers and jitters
+ * on screen, which is only visual. To stay fair, every jump is over by the time
+ * the pipe is `settleDistance` away, and the flicker and jitter fade to nothing
+ * as it gets close. Distances are horizontal, in px.
  */
 export interface GlitchTwist {
   kind: "glitch";
+  /** Chance that a pipe's gap jumps at all. */
+  jumpChance: number;
+  /** Chance that a jumping gap jumps a second time. */
+  secondJumpChance: number;
+  /** How far a gap jumps, in gap lengths. */
+  jumpSize: Range;
+  /** Distance at or under which a pipe's gap never moves again. */
+  settleDistance: number;
   /** Distance at or under which a pipe doesn't glitch at all. */
   calmDistance: number;
   /** Distance at or over which a pipe glitches at full intensity. */
@@ -197,6 +207,10 @@ export const LEVELS: readonly LevelConfig[] = [
     4,
     {
       kind: "glitch",
+      jumpChance: 0.75,
+      secondJumpChance: 0,
+      jumpSize: [0.5, 1],
+      settleDistance: 100,
       calmDistance: 30,
       fullDistance: 110,
       maxJitterX: 6,
@@ -206,10 +220,14 @@ export const LEVELS: readonly LevelConfig[] = [
     {
       twist: {
         kind: "glitch",
+        jumpChance: 1,
+        secondJumpChance: 0.8,
+        jumpSize: [0.7, 1],
+        settleDistance: 80,
         calmDistance: 22,
         fullDistance: 70,
         maxJitterX: 12,
-        maxJitterY: 24,
+        maxJitterY: 14,
         flickerChance: 0.6,
       },
     },

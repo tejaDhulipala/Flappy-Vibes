@@ -64,6 +64,8 @@ export const TITLE_SLAM_TIME = 0.22;
 export const TITLE_TIME = 2.2;
 /** How long an "ACCESS DENIED" message stays up, in seconds. */
 const DENIED_TIME = 1.4;
+/** Shown in place of a level's name until it's unlocked. */
+const LOCKED_NAME = "???";
 
 const BOOT_MONITOR: Rect = { x: 8, y: 20, w: 224, h: 236 };
 const CLAUDE_SCALE = 2;
@@ -352,7 +354,7 @@ export function createMenus(claude: Record<ClaudePose, Sprite>): Menus {
     } else {
       g.drawImage(padlock, leaf.x + 6, leaf.y + 10);
       const tx = leaf.x + 20;
-      drawText(g, info.name, tx, leaf.y + 5, { colour: PALETTE.smog4, outline: PALETTE.soot });
+      drawText(g, LOCKED_NAME, tx, leaf.y + 5, { colour: PALETTE.smog4, outline: PALETTE.soot });
       drawText(g, `SCORE ${UNLOCK_SCORE} ON LEVEL ${level - 1}`, tx, leaf.y + 17, {
         colour: PALETTE.warning,
         outline: PALETTE.soot,
@@ -390,7 +392,8 @@ export function createMenus(claude: Record<ClaudePose, Sprite>): Menus {
     const tone = denied ? "red" : "green";
     const { text, dim } = TERMINAL[tone];
     terminal(g, { x: 8, y: 296, w: 224, h: 32 }, tone, (glass) => {
-      drawText(g, `> LEVEL ${level}: ${LEVEL_INFO[level].name}`, glass.x + 4, glass.y + 4, { colour: text });
+      const name = unlocked ? LEVEL_INFO[level].name : LOCKED_NAME;
+      drawText(g, `> LEVEL ${level}: ${name}`, glass.x + 4, glass.y + 4, { colour: text });
       const line = unlocked
         ? `${LEVEL_INFO[level].brief}${cursorBlink(t)}`
         : denied

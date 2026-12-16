@@ -6,7 +6,7 @@
  * returns the events that happened during it; `state` is a read-only
  * snapshot of the world.
  */
-import { FIXED_DT, UNLOCK_SCORE, WORLD, type GlitchTwist, type LevelConfig, type Range, type WindTwist } from "./config";
+import { FIXED_DT, UNLOCK_SCORE, WORLD, levelAt, type GlitchTwist, type LevelConfig, type Range, type WindTwist } from "./config";
 import { createRng } from "./rng";
 
 export interface FlapperState {
@@ -149,12 +149,14 @@ const toTicks = (seconds: number) => Math.round(seconds / FIXED_DT);
 /**
  * The wind twist: schedules gusts from the seeded random generator, announces
  * each one `warningTime` ahead and reports how much it changes the scroll speed.
+ * Each gust is picked from the twist's values at the moment it's scheduled.
  */
-function createWind(twist: WindTwist, random: () => number) {
+function createWind(currentTwist: () => WindTwist, random: () => number) {
   const pick = ([min, max]: Range) => min + random() * (max - min);
-  const warningTicks = toTicks(twist.warningTime);
 
   function schedule(after: number): ScheduledGust {
+    const twist = currentTwist();
+    const warningTicks = toTicks(twist.warningTime);
     // Calm always lasts at least the warning time, so warnings never come in the past.
     const startTick = after + Math.max(toTicks(pick(twist.calmTime)), warningTicks + 1);
     const direction: WindDirection = random() < 0.5 ? "head" : "tail";
@@ -218,9 +220,10 @@ const NO_WIND = {
  * The glitch twist: picks a visual-only display offset and flicker for each
  * pipe, scaled by how far the pipe is from the flapper. It never touches hitboxes.
  */
-function createGlitch(twist: GlitchTwist, random: () => number) {
-  const span = twist.fullDistance - twist.calmDistance;
+function createGlitch(currentTwist: () => GlitchTwist, random: () => number) {
   return (p: PipeState, f: FlapperState): PipeGlitch => {
+    const twist = currentTwist();
+    const span = twist.fullDistance - twist.calmDistance;
     const distance = Math.max(0, p.x - (f.x + f.width), f.x - (p.x + p.width));
     const intensity = Math.min(1, Math.max(0, (distance - twist.calmDistance) / span));
     if (intensity === 0) return { ...NO_GLITCH };
@@ -236,13 +239,12 @@ function createGlitch(twist: GlitchTwist, random: () => number) {
 
 export function createSimulation(config: LevelConfig, seed: number): Simulation {
   const random = createRng(seed);
+  // The level as it plays right now: it ramps up each time a point is scored.
+  let now = config;
   // The wind gets its own generator so gusts don't change the pipe layout.
-  const wind = config.twist.kind === "wind" ? createWind(config.twist, createRng(seed ^ 0x5eed)) : NO_WIND;
+  const wind = config.twist.kind === "wind" ? createWind(() => now.twist as WindTwist, createRng(seed ^ 0x5eed)) : NO_WIND;
   // So does the glitch, so it can never change anything but how pipes look.
-  const glitch = config.twist.kind === "glitch" ? createGlitch(config.twist, createRng(seed ^ 0x611c)) : undefined;
-
-  const minCentre = config.gapMargin + config.gapSize / 2;
-  const maxCentre = WORLD.floorY - config.gapMargin - config.gapSize / 2;
+  const glitch = config.twist.kind === "glitch" ? createGlitch(() => now.twist as GlitchTwist, createRng(seed ^ 0x611c)) : undefined;
 
   // Flappers never interact with each other: each only meets pipes and bounds.
   const flappers: FlapperState[] = FLAPPER_STARTS.slice(0, config.flapperCount).map(({ x, y }) => ({
@@ -261,16 +263,19 @@ export function createSimulation(config: LevelConfig, seed: number): Simulation 
   let alive = true;
 
   function spawnPipe(x: number): void {
-    const lo = lastCentre === undefined ? minCentre : Math.max(minCentre, lastCentre - config.maxGapShift);
-    const hi = lastCentre === undefined ? maxCentre : Math.min(maxCentre, lastCentre + config.maxGapShift);
+    const { gapMargin, gapSize, maxGapShift } = now;
+    const minCentre = gapMargin + gapSize / 2;
+    const maxCentre = WORLD.floorY - gapMargin - gapSize / 2;
+    const lo = lastCentre === undefined ? minCentre : Math.max(minCentre, lastCentre - maxGapShift);
+    const hi = lastCentre === undefined ? maxCentre : Math.min(maxCentre, lastCentre + maxGapShift);
     const centre = lo + random() * (hi - lo);
     lastCentre = centre;
     pipes.push({
       id: nextPipeId++,
       x,
       width: config.pipeWidth,
-      gapTop: centre - config.gapSize / 2,
-      gapBottom: centre + config.gapSize / 2,
+      gapTop: centre - gapSize / 2,
+      gapBottom: centre + gapSize / 2,
       passed: false,
       glitch: { ...NO_GLITCH },
     });
@@ -280,7 +285,7 @@ export function createSimulation(config: LevelConfig, seed: number): Simulation 
   function refillPipes(): void {
     if (pipes.length === 0) spawnPipe(WORLD.width + FIRST_PIPE_OFFSET);
     while (pipes[pipes.length - 1].x < WORLD.width) {
-      spawnPipe(pipes[pipes.length - 1].x + config.pipeSpacing);
+      spawnPipe(pipes[pipes.length - 1].x + now.pipeSpacing);
     }
     while (pipes.length > 0 && pipes[0].x + pipes[0].width < 0) pipes.shift();
   }
@@ -297,7 +302,7 @@ export function createSimulation(config: LevelConfig, seed: number): Simulation 
   }
 
   function scrollSpeed(): number {
-    return Math.max(0, config.scrollSpeed + wind.speedChange);
+    return Math.max(0, now.scrollSpeed + wind.speedChange);
   }
 
   function step(input: StepInput): SimEvent[] {
@@ -350,6 +355,7 @@ export function createSimulation(config: LevelConfig, seed: number): Simulation 
       if (!p.passed && flappers.every((f) => f.x > p.x + p.width)) {
         p.passed = true;
         score++;
+        now = levelAt(config, score);
         events.push({ type: "score", score });
         if (score === UNLOCK_SCORE) events.push({ type: "unlock", score });
       }

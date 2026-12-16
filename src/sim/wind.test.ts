@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import { FIXED_DT, WORLD, levelConfig } from "./config";
 import { createSimulation, type SimEvent, type SimState, type Simulation } from "./simulation";
 
-const L3 = levelConfig(3);
+/** L3 without its difficulty ramp, so the calm speed stays put; ramp.test.ts covers the ramp. */
+const L3 = { ...levelConfig(3), ramp: undefined };
 const BASE_SPEED = L3.scrollSpeed;
 
 /** A simple bot that aims for the centre of the next gap it hasn't cleared. */

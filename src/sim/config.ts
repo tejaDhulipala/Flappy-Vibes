@@ -53,6 +53,19 @@ export type Twist =
   | { kind: "dual" };
 
 /**
+ * How a level gets harder as the score climbs. Every value here eases from the
+ * level's starting value towards its limit, quickly at first and then ever
+ * more slowly, and never passes it.
+ */
+export interface Ramp {
+  /** The score at which the level is halfway to its limits. */
+  halfwayScore: number;
+  /** The hardest the level ever gets. `twist` must be the level's own kind. */
+  limit: Pick<LevelConfig, "scrollSpeed" | "gapSize" | "pipeSpacing"> &
+    Partial<Pick<LevelConfig, "maxGapShift" | "twist">>;
+}
+
+/**
  * Level configs are plain data: physics values for one level, plus its twist.
  * Units are low-res world pixels and seconds.
  */
@@ -86,6 +99,8 @@ export interface LevelConfig {
   gapMargin: number;
   /** Largest change in gap centre between one pipe pair and the next, px. */
   maxGapShift: number;
+  /** How the level gets harder during a run. Without it, it never changes. */
+  ramp?: Ramp;
 }
 
 /** The fixed low-res world every level is played in. */
@@ -102,8 +117,8 @@ export const FIXED_DT = 1 / 60;
 /** Scoring this many in one run of level N unlocks N+1 (or the badge on L5). */
 export const UNLOCK_SCORE = 15;
 
-/** L2, Normal: the plain game at normal speed. L3–L5 build on it. */
-export const NORMAL_LEVEL: LevelConfig = {
+/** The physics L3–L5 add their twists to. */
+const BASELINE: LevelConfig = {
   level: 2,
   twist: { kind: "none" },
   flapperCount: 1,
@@ -120,20 +135,29 @@ export const NORMAL_LEVEL: LevelConfig = {
   maxGapShift: 90,
 };
 
-/** L1, Easy: slower, ~30% wider gaps, gentler gravity, more space, safe bounds. */
+/** L2, Normal: the plain game, starting faster and with pipes closer together than the baseline. */
+const NORMAL_LEVEL: LevelConfig = {
+  ...BASELINE,
+  scrollSpeed: 72,
+  pipeSpacing: 112,
+  ramp: { halfwayScore: 15, limit: { scrollSpeed: 150, gapSize: 64, pipeSpacing: 100 } },
+};
+
+/** L1, Easy: slower than L2, ~30% wider gaps, gentler gravity, more space, safe bounds. */
 const EASY_LEVEL: LevelConfig = {
-  ...NORMAL_LEVEL,
+  ...BASELINE,
   level: 1,
   floorKills: false,
   ceilingStops: true,
   gravity: 700,
   flapStrength: 230,
   maxFallSpeed: 360,
-  scrollSpeed: 42,
+  scrollSpeed: 50.4,
   gapSize: 117,
-  pipeSpacing: 170,
+  pipeSpacing: 136,
   gapMargin: 34,
   maxGapShift: 80,
+  ramp: { halfwayScore: 15, limit: { scrollSpeed: 130, gapSize: 74, pipeSpacing: 115 } },
 };
 
 /** Every level, in order. */
@@ -141,7 +165,7 @@ export const LEVELS: readonly LevelConfig[] = [
   EASY_LEVEL,
   NORMAL_LEVEL,
   {
-    ...NORMAL_LEVEL,
+    ...BASELINE,
     level: 3,
     twist: {
       kind: "wind",
@@ -151,9 +175,25 @@ export const LEVELS: readonly LevelConfig[] = [
       headwindStrength: [35, 75],
       tailwindStrength: [30, 55],
     },
+    ramp: {
+      halfwayScore: 20,
+      limit: {
+        scrollSpeed: 120,
+        gapSize: 72,
+        pipeSpacing: 118,
+        twist: {
+          kind: "wind",
+          warningTime: 1.2,
+          calmTime: [1.3, 2.2],
+          gustDuration: [2, 3.5],
+          headwindStrength: [80, 130],
+          tailwindStrength: [50, 80],
+        },
+      },
+    },
   },
   {
-    ...NORMAL_LEVEL,
+    ...BASELINE,
     level: 4,
     twist: {
       kind: "glitch",
@@ -163,10 +203,57 @@ export const LEVELS: readonly LevelConfig[] = [
       maxJitterY: 10,
       flickerChance: 0.25,
     },
+    ramp: {
+      halfwayScore: 20,
+      limit: {
+        scrollSpeed: 130,
+        gapSize: 70,
+        pipeSpacing: 115,
+        twist: {
+          kind: "glitch",
+          calmDistance: 22,
+          fullDistance: 70,
+          maxJitterX: 12,
+          maxJitterY: 24,
+          flickerChance: 0.6,
+        },
+      },
+    },
   },
-  { ...NORMAL_LEVEL, level: 5, twist: { kind: "dual" }, flapperCount: 2 },
+  {
+    ...BASELINE,
+    level: 5,
+    twist: { kind: "dual" },
+    flapperCount: 2,
+    ramp: { halfwayScore: 20, limit: { scrollSpeed: 115, gapSize: 74, pipeSpacing: 120, maxGapShift: 115 } },
+  },
 ];
 
 export function levelConfig(level: LevelNumber): LevelConfig {
   return LEVELS[level - 1];
+}
+
+/** How far a level has ramped up at `score`: 0 at the start, nearing 1 but never passing it. */
+export function difficultyAt(config: LevelConfig, score: number): number {
+  return config.ramp ? 1 - 2 ** (-score / config.ramp.halfwayScore) : 0;
+}
+
+/** Eases every number (or range) `to` gives from its value in `from`; keeps everything else. */
+function ease<T extends object>(from: T, to: Partial<T>, t: number): T {
+  const mix = (a: number, b: number) => a + (b - a) * t;
+  const eased = { ...from } as Record<string, unknown>;
+  for (const [key, b] of Object.entries(to)) {
+    const a = eased[key];
+    if (typeof a === "number" && typeof b === "number") eased[key] = mix(a, b);
+    else if (Array.isArray(a) && Array.isArray(b)) eased[key] = a.map((v: number, i) => mix(v, b[i]));
+  }
+  return eased as T;
+}
+
+/** The level as it plays at `score`, with its ramp applied. */
+export function levelAt(config: LevelConfig, score: number): LevelConfig {
+  if (!config.ramp) return config;
+  const t = difficultyAt(config, score);
+  const { twist, ...physics } = config.ramp.limit;
+  return { ...ease(config, physics, t), twist: twist ? ease(config.twist, twist, t) : config.twist };
 }

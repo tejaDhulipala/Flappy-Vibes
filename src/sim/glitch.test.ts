@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 import { FIXED_DT, WORLD, levelConfig } from "./config";
 import { createSimulation, type PipeState, type SimEvent, type SimState, type Simulation } from "./simulation";
 
-const L2 = levelConfig(2);
-const L4 = levelConfig(4);
+// Without its difficulty ramp; ramp.test.ts covers that.
+const L4 = { ...levelConfig(4), ramp: undefined };
+/** L4 with the glitching switched off. */
+const PLAIN = { ...L4, twist: { kind: "none" } } as const;
 
 /** A simple bot that aims for the centre of the next gap it hasn't cleared. */
 function autopilotInput(state: SimState) {
@@ -40,10 +42,10 @@ function distance(state: SimState, p: PipeState): number {
 const SEEDS = [1, 2, 3, 4, 5, 6];
 
 describe("L4 glitch: hitboxes never move", () => {
-  it("plays out exactly like L2 for the same seed and inputs", () => {
+  it("plays out exactly like the same level without glitching, for the same seed and inputs", () => {
     for (const seed of SEEDS) {
       const glitchy = record(createSimulation(L4, seed), 30);
-      const plain = record(createSimulation(L2, seed), 30);
+      const plain = record(createSimulation(PLAIN, seed), 30);
       expect(glitchy.length).toBe(plain.length);
       for (let i = 0; i < plain.length; i++) {
         expect(glitchy[i].events).toEqual(plain[i].events);
@@ -56,7 +58,7 @@ describe("L4 glitch: hitboxes never move", () => {
   it("crashes on the true hitbox, not the glitched display position", () => {
     for (const seed of SEEDS) {
       const glitchy = record(createSimulation(L4, seed), 10, (s) => ({ flaps: [s.tick % 8 === 0] }));
-      const plain = record(createSimulation(L2, seed), 10, (s) => ({ flaps: [s.tick % 8 === 0] }));
+      const plain = record(createSimulation(PLAIN, seed), 10, (s) => ({ flaps: [s.tick % 8 === 0] }));
       expect(glitchy.length).toBe(plain.length);
       expect(glitchy.at(-1)!.events).toEqual(plain.at(-1)!.events);
     }
@@ -118,8 +120,8 @@ describe("L4 glitch: display offsets and intensity", () => {
 });
 
 describe("levels without glitch", () => {
-  it("never glitches pipes in L2", () => {
-    for (const { state } of record(createSimulation(L2, 1), 20)) {
+  it("never glitches pipes in a level without the twist", () => {
+    for (const { state } of record(createSimulation(PLAIN, 1), 20)) {
       for (const p of state.pipes) {
         expect(p.glitch).toEqual({ intensity: 0, offsetX: 0, offsetY: 0, visible: true });
       }

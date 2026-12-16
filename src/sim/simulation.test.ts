@@ -1,11 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { FIXED_DT, NORMAL_LEVEL, UNLOCK_SCORE, WORLD, type LevelConfig } from "./config";
+import { FIXED_DT, UNLOCK_SCORE, WORLD, levelConfig, type LevelConfig } from "./config";
 import {
   createSimulation,
   type SimEvent,
   type SimState,
   type Simulation,
 } from "./simulation";
+
+/** L2 without its difficulty ramp, so speeds and sizes stay put; ramp.test.ts covers the ramp. */
+const NORMAL_LEVEL: LevelConfig = { ...levelConfig(2), ramp: undefined };
 
 const NO_FLAP = { flaps: [false] };
 const FLAP = { flaps: [true] };

@@ -28,10 +28,10 @@ describe("level configs", () => {
     expect(l1.pipeSpacing).toBeGreaterThan(l2.pipeSpacing);
   });
 
-  it("keeps L3–L5 on the L2 baseline physics", () => {
-    const { level: _l, twist: _t, flapperCount: _f, ...base } = levelConfig(2);
-    for (const n of [3, 4, 5] as const) {
-      const { level: _l2, twist: _t2, flapperCount: _f2, ...other } = levelConfig(n);
+  it("keeps L3–L5 on the same baseline physics", () => {
+    const { level: _l, twist: _t, flapperCount: _f, ramp: _r, ...base } = levelConfig(3);
+    for (const n of [4, 5] as const) {
+      const { level: _l2, twist: _t2, flapperCount: _f2, ramp: _r2, ...other } = levelConfig(n);
       expect(other).toEqual(base);
     }
   });

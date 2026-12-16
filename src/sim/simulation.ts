@@ -269,13 +269,14 @@ function createGapJumps(currentTwist: () => GlitchTwist, random: () => number) {
       return random() < 0.5 ? up : down;
     }
 
-    // Planned backwards from the final position. With two jumps, each gets half the stretch.
+    // Planned backwards from the final position. With two jumps, each gets half the
+    // stretch, and keeps clear of the other so they can't blur into one.
     const count = random() < twist.secondJumpChance ? 2 : 1;
     const stretch = (JUMP_DISTANCE - twist.settleDistance) / count;
     const jumps: GapJump[] = [];
     let centre = final;
     for (let i = 0; i < count; i++) {
-      jumps.unshift({ distance: twist.settleDistance + (i + random()) * stretch, centre });
+      jumps.unshift({ distance: twist.settleDistance + (i + random() * 0.7) * stretch, centre });
       centre = jumpFrom(centre);
     }
     return { start: centre, jumps };

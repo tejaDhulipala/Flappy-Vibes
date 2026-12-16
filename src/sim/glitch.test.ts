@@ -68,6 +68,8 @@ describe("L4 glitch: gaps really jump", () => {
       expect(all.length).toBeGreaterThan(40);
       for (const j of all) {
         expect(j.size).toBeLessThanOrEqual(twist.jumpSize[1] + 0.0001);
+        // Never so small it isn't a surprise, even when two jumps come in a row.
+        expect(j.size).toBeGreaterThan(0.9);
         expect(j.distance).toBeLessThan(WORLD.width - 76);
       }
       expect(Math.max(...all.map((j) => j.size))).toBeGreaterThan(1.2);

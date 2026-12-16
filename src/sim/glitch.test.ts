@@ -64,13 +64,13 @@ describe("L4 glitch: gaps really jump", () => {
     const perSeed = Array.from({ length: 30 }, (_, i) => jumps(record(createSimulation(config, i + 1), 30)));
     const all = perSeed.flat();
 
-    it(`moves gaps by up to a whole gap length, in view, ${name}`, () => {
+    it(`moves gaps by up to the configured jump size, in view, ${name}`, () => {
       expect(all.length).toBeGreaterThan(40);
       for (const j of all) {
-        expect(j.size).toBeLessThanOrEqual(1.0001);
+        expect(j.size).toBeLessThanOrEqual(twist.jumpSize[1] + 0.0001);
         expect(j.distance).toBeLessThan(WORLD.width - 76);
       }
-      expect(Math.max(...all.map((j) => j.size))).toBeGreaterThan(0.9);
+      expect(Math.max(...all.map((j) => j.size))).toBeGreaterThan(1.2);
     });
 
     it(`never moves a gap once its pipe is close, ${name}`, () => {

@@ -266,14 +266,19 @@ export function createRenderer(screen: HTMLCanvasElement): Renderer {
     }
   }
 
-  /** Scales the low-res canvas up by the largest whole number that fits the window. */
+  /**
+   * Makes the play area as big as fits the window, at any size or zoom. The
+   * frame is first scaled up by a whole number that covers the real display
+   * pixels, then the browser shrinks it to the exact size. That keeps pixels
+   * sharp and all the same size even when the fit isn't a whole number.
+   */
   function fitToWindow(): void {
-    const scale = Math.max(
-      1,
-      Math.floor(Math.min(window.innerWidth / WORLD.width, window.innerHeight / WORLD.height)),
-    );
+    const fit = Math.min(window.innerWidth / WORLD.width, window.innerHeight / WORLD.height);
+    const scale = Math.max(1, Math.ceil(fit * window.devicePixelRatio - 0.01));
     screen.width = WORLD.width * scale;
     screen.height = WORLD.height * scale;
+    screen.style.width = `${WORLD.width * fit}px`;
+    screen.style.height = `${WORLD.height * fit}px`;
     out.imageSmoothingEnabled = false;
   }
   window.addEventListener("resize", fitToWindow);

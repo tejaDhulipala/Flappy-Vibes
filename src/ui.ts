@@ -23,7 +23,7 @@ export const LEVEL_INFO: Record<LevelNumber, { name: string; brief: string }> = 
   1: { name: "EASY", brief: "SLOW, WIDE GAPS, SAFE FLOOR" },
   2: { name: "NORMAL", brief: "THE PLAIN GAME. FLOOR KILLS" },
   3: { name: "WIND", brief: "HEADWINDS AND TAILWINDS" },
-  4: { name: "GLITCH", brief: "PIPES GLITCH. HITBOXES DON'T" },
+  4: { name: "GLITCH", brief: "GAPS JUMP, THEN HOLD STILL" },
   5: { name: "TWO FLAPPERS", brief: "CLAUDE: SPACE   GPT: ↑" },
 };
 

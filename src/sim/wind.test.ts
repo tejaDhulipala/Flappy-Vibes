@@ -92,17 +92,37 @@ describe("L3 wind: gusts and warnings", () => {
     }
   });
 
-  it("never makes the scroll speed negative, and headwinds slow it", () => {
+  it("slows the scrolling partway in headwinds, never close to a standstill", () => {
     let slowest = Infinity;
     for (const s of all) {
-      expect(s.state.scrollSpeed).toBeGreaterThanOrEqual(0);
+      if (!s.state.alive) continue;
       if (s.state.wind.current?.direction === "head") {
         expect(s.state.scrollSpeed).toBeLessThan(BASE_SPEED);
         slowest = Math.min(slowest, s.state.scrollSpeed);
       }
     }
-    // Strong headwinds bring the world to a standstill.
-    expect(slowest).toBe(0);
+    expect(slowest).toBeGreaterThan(BASE_SPEED * 0.5);
+    expect(slowest).toBeLessThan(BASE_SPEED * 0.7);
+  });
+
+  it("blows headwinds long enough to fly at least one pipe at the slower pace", () => {
+    const cleared: number[] = [];
+    for (const run of runs) {
+      let count: number | undefined;
+      for (const { events } of run) {
+        for (const e of events) {
+          if (e.type === "gustStart" && e.direction === "head") count = 0;
+          if (e.type === "score" && count !== undefined) count++;
+          if (e.type === "gustEnd" && count !== undefined) {
+            cleared.push(count);
+            count = undefined;
+          }
+        }
+      }
+    }
+    expect(cleared.length).toBeGreaterThan(5);
+    expect(cleared.filter((n) => n >= 1).length / cleared.length).toBeGreaterThan(0.7);
+    expect(Math.max(...cleared)).toBeLessThanOrEqual(3);
   });
 
   it("speeds the scrolling up during tailwinds and is back to normal when calm", () => {

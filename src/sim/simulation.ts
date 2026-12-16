@@ -151,7 +151,7 @@ const toTicks = (seconds: number) => Math.round(seconds / FIXED_DT);
  * each one `warningTime` ahead and reports how much it changes the scroll speed.
  * Each gust is picked from the twist's values at the moment it's scheduled.
  */
-function createWind(currentTwist: () => WindTwist, random: () => number) {
+function createWind(currentTwist: () => WindTwist, currentSpeed: () => number, random: () => number) {
   const pick = ([min, max]: Range) => min + random() * (max - min);
 
   function schedule(after: number): ScheduledGust {
@@ -161,7 +161,7 @@ function createWind(currentTwist: () => WindTwist, random: () => number) {
     const startTick = after + Math.max(toTicks(pick(twist.calmTime)), warningTicks + 1);
     const direction: WindDirection = random() < 0.5 ? "head" : "tail";
     const strength = Math.round(
-      pick(direction === "head" ? twist.headwindStrength : twist.tailwindStrength),
+      pick(direction === "head" ? twist.headwindStrength : twist.tailwindStrength) * currentSpeed(),
     );
     return {
       direction,
@@ -242,7 +242,7 @@ export function createSimulation(config: LevelConfig, seed: number): Simulation 
   // The level as it plays right now: it ramps up each time a point is scored.
   let now = config;
   // The wind gets its own generator so gusts don't change the pipe layout.
-  const wind = config.twist.kind === "wind" ? createWind(() => now.twist as WindTwist, createRng(seed ^ 0x5eed)) : NO_WIND;
+  const wind = config.twist.kind === "wind" ? createWind(() => now.twist as WindTwist, () => now.scrollSpeed, createRng(seed ^ 0x5eed)) : NO_WIND;
   // So does the glitch, so it can never change anything but how pipes look.
   const glitch = config.twist.kind === "glitch" ? createGlitch(() => now.twist as GlitchTwist, createRng(seed ^ 0x611c)) : undefined;
 

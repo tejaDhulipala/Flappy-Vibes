@@ -6,8 +6,9 @@ export type Range = readonly [min: number, max: number];
 
 /**
  * L3's twist: sideways gusts that change how fast the world scrolls.
- * A headwind subtracts its strength from the scroll speed (never below 0);
- * a tailwind adds it. Times are seconds, strengths px/s.
+ * Headwinds slow it only partway, for long enough to fly a pipe or two at the
+ * slower pace before it snaps back. Times are seconds; strengths are fractions
+ * of the level's scroll speed when the gust is scheduled, so they follow L2's.
  */
 export interface WindTwist {
   kind: "wind";
@@ -17,7 +18,7 @@ export interface WindTwist {
   calmTime: Range;
   /** How long a gust blows. */
   gustDuration: Range;
-  /** How much a headwind slows the scrolling. */
+  /** How much a headwind slows the scrolling. Keep it well under 1, which is a standstill. */
   headwindStrength: Range;
   /** How much a tailwind speeds the scrolling up. */
   tailwindStrength: Range;
@@ -177,18 +178,18 @@ export const LEVELS: readonly LevelConfig[] = [
       kind: "wind",
       warningTime: 1.2,
       calmTime: [2.5, 4.5],
-      gustDuration: [2, 3.5],
-      headwindStrength: [45, 90],
-      tailwindStrength: [20, 40],
+      gustDuration: [2.5, 4],
+      headwindStrength: [0.3, 0.45],
+      tailwindStrength: [0.25, 0.45],
     },
     {
       twist: {
         kind: "wind",
         warningTime: 1.2,
         calmTime: [1.3, 2.2],
-        gustDuration: [2, 3.5],
-        headwindStrength: [90, 160],
-        tailwindStrength: [35, 60],
+        gustDuration: [2.5, 4],
+        headwindStrength: [0.45, 0.6],
+        tailwindStrength: [0.3, 0.5],
       },
     },
   ),

@@ -48,7 +48,7 @@ const ASTERISK_GRAVITY = 520;
 const MAX_ASTERISKS = 160;
 
 /** Strength at which the windsock is drawn fully out, px/s. */
-const FULL_SOCK_STRENGTH = 75;
+const FULL_SOCK_STRENGTH = 55;
 const SMOG_STREAKS = 14;
 
 /** Crash effects, in steps: screen shake, white flash, and one quarter turn of the tumble. */

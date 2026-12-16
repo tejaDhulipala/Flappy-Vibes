@@ -30,6 +30,9 @@ describe("L5 two flappers", () => {
     // Same lane: they overlap horizontally, so they fly through the same gaps.
     const [a, b] = flappers;
     expect(a.x < b.x + b.width && b.x < a.x + a.width).toBe(true);
+    // GPT is ahead, and they start far apart in height.
+    expect(b.x).toBeGreaterThan(a.x);
+    expect(Math.abs(a.y - b.y)).toBeGreaterThanOrEqual(50);
   });
 
   it("flaps each flapper only from its own input", () => {

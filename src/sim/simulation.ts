@@ -127,12 +127,13 @@ const FLAPPER_WIDTH = 16;
 const FLAPPER_HEIGHT = 12;
 /**
  * Where each flapper starts, by index. A lone flapper starts at the first spot.
- * In L5 GPT trails Claude slightly but still overlaps it horizontally, so both
- * fly the same lane and can pass through each other.
+ * In L5 GPT is slightly ahead of Claude but still overlaps it horizontally, so
+ * both fly the same lane and can pass through each other. It starts well above
+ * Claude rather than below, where it would have less time before the floor.
  */
 const FLAPPER_STARTS = [
   { x: 60, y: 150 },
-  { x: 50, y: 175 },
+  { x: 70, y: 90 },
 ] as const;
 /** Distance past the right edge of the screen where the first pipe appears. */
 const FIRST_PIPE_OFFSET = 60;

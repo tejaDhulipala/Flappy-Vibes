@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { FIXED_DT, LEVELS, WORLD, levelConfig } from "./config";
+import { FIXED_DT, LEVELS, WORLD, levelAt, levelConfig, type LevelNumber } from "./config";
 import { createSimulation, type SimEvent, type Simulation } from "./simulation";
 
 const NO_FLAP = { flaps: [false] };
@@ -28,12 +28,16 @@ describe("level configs", () => {
     expect(l1.pipeSpacing).toBeGreaterThan(l2.pipeSpacing);
   });
 
-  it("keeps L3–L5 on the same baseline physics", () => {
-    const { level: _l, twist: _t, flapperCount: _f, ramp: _r, ...base } = levelConfig(3);
-    for (const n of [4, 5] as const) {
-      const { level: _l2, twist: _t2, flapperCount: _f2, ramp: _r2, ...other } = levelConfig(n);
-      expect(other).toEqual(base);
+  it("keeps L3–L5 on L2's physics at every score, apart from their own twist", () => {
+    const physics = (n: LevelNumber, score: number) => {
+      // L5's own challenge is gaps that shift further, so that ramps separately.
+      const { level: _l, twist: _t, flapperCount: _f, ramp: _r, maxGapShift: _m, ...rest } = levelAt(levelConfig(n), score);
+      return rest;
+    };
+    for (const score of [0, 5, 15, 30, 100]) {
+      for (const n of [3, 4, 5] as const) expect(physics(n, score)).toEqual(physics(2, score));
     }
+    for (const n of [3, 4, 5] as const) expect(levelConfig(n).maxGapShift).toBe(levelConfig(2).maxGapShift);
   });
 });
 

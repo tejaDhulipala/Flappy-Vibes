@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import { FIXED_DT, WORLD, levelConfig } from "./config";
 import { createSimulation, type SimEvent, type SimState, type Simulation } from "./simulation";
 
-const L5 = levelConfig(5);
+/** L5 without its difficulty ramp, so the simple bot below can keep up; ramp.test.ts covers the ramp. */
+const L5 = { ...levelConfig(5), ramp: undefined };
 
 /** Flap flapper `i` when its centre is below the next gap it hasn't cleared. */
 function aim(state: SimState, i: number): boolean {

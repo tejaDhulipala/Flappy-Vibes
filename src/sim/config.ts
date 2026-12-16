@@ -117,8 +117,8 @@ export const FIXED_DT = 1 / 60;
 /** Scoring this many in one run of level N unlocks N+1 (or the badge on L5). */
 export const UNLOCK_SCORE = 15;
 
-/** The physics L3–L5 add their twists to. */
-const BASELINE: LevelConfig = {
+/** L2, Normal: the plain game. L3–L5 are built from it, so changing it changes them too. */
+const NORMAL_LEVEL = {
   level: 2,
   twist: { kind: "none" },
   flapperCount: 1,
@@ -127,25 +127,18 @@ const BASELINE: LevelConfig = {
   gravity: 900,
   flapStrength: 260,
   maxFallSpeed: 420,
-  scrollSpeed: 60,
+  scrollSpeed: 72,
   gapSize: 90,
-  pipeSpacing: 140,
+  pipeSpacing: 112,
   pipeWidth: 26,
   gapMargin: 40,
   maxGapShift: 90,
-};
-
-/** L2, Normal: the plain game, starting faster and with pipes closer together than the baseline. */
-const NORMAL_LEVEL: LevelConfig = {
-  ...BASELINE,
-  scrollSpeed: 72,
-  pipeSpacing: 112,
   ramp: { halfwayScore: 15, limit: { scrollSpeed: 150, gapSize: 64, pipeSpacing: 100 } },
-};
+} satisfies LevelConfig;
 
 /** L1, Easy: slower than L2, ~30% wider gaps, gentler gravity, more space, safe bounds. */
 const EASY_LEVEL: LevelConfig = {
-  ...BASELINE,
+  ...NORMAL_LEVEL,
   level: 1,
   floorKills: false,
   ceilingStops: true,
@@ -160,42 +153,48 @@ const EASY_LEVEL: LevelConfig = {
   ramp: { halfwayScore: 15, limit: { scrollSpeed: 130, gapSize: 74, pipeSpacing: 115 } },
 };
 
+/**
+ * A level above L2: L2 itself, ramp and all, plus a twist. `limit` is how far
+ * the level's own challenge intensifies; everything else always follows L2.
+ */
+function aboveNormal(
+  level: LevelNumber,
+  twist: Twist,
+  limit: Pick<Ramp["limit"], "twist" | "maxGapShift">,
+  flapperCount = 1,
+): LevelConfig {
+  const ramp = { ...NORMAL_LEVEL.ramp, limit: { ...NORMAL_LEVEL.ramp.limit, ...limit } };
+  return { ...NORMAL_LEVEL, level, twist, flapperCount, ramp };
+}
+
 /** Every level, in order. */
 export const LEVELS: readonly LevelConfig[] = [
   EASY_LEVEL,
   NORMAL_LEVEL,
-  {
-    ...BASELINE,
-    level: 3,
-    twist: {
+  aboveNormal(
+    3,
+    {
       kind: "wind",
       warningTime: 1.2,
       calmTime: [2.5, 4.5],
       gustDuration: [2, 3.5],
-      headwindStrength: [35, 75],
-      tailwindStrength: [30, 55],
+      headwindStrength: [45, 90],
+      tailwindStrength: [20, 40],
     },
-    ramp: {
-      halfwayScore: 20,
-      limit: {
-        scrollSpeed: 120,
-        gapSize: 72,
-        pipeSpacing: 118,
-        twist: {
-          kind: "wind",
-          warningTime: 1.2,
-          calmTime: [1.3, 2.2],
-          gustDuration: [2, 3.5],
-          headwindStrength: [80, 130],
-          tailwindStrength: [50, 80],
-        },
+    {
+      twist: {
+        kind: "wind",
+        warningTime: 1.2,
+        calmTime: [1.3, 2.2],
+        gustDuration: [2, 3.5],
+        headwindStrength: [90, 160],
+        tailwindStrength: [35, 60],
       },
     },
-  },
-  {
-    ...BASELINE,
-    level: 4,
-    twist: {
+  ),
+  aboveNormal(
+    4,
+    {
       kind: "glitch",
       calmDistance: 30,
       fullDistance: 110,
@@ -203,30 +202,18 @@ export const LEVELS: readonly LevelConfig[] = [
       maxJitterY: 10,
       flickerChance: 0.25,
     },
-    ramp: {
-      halfwayScore: 20,
-      limit: {
-        scrollSpeed: 130,
-        gapSize: 70,
-        pipeSpacing: 115,
-        twist: {
-          kind: "glitch",
-          calmDistance: 22,
-          fullDistance: 70,
-          maxJitterX: 12,
-          maxJitterY: 24,
-          flickerChance: 0.6,
-        },
+    {
+      twist: {
+        kind: "glitch",
+        calmDistance: 22,
+        fullDistance: 70,
+        maxJitterX: 12,
+        maxJitterY: 24,
+        flickerChance: 0.6,
       },
     },
-  },
-  {
-    ...BASELINE,
-    level: 5,
-    twist: { kind: "dual" },
-    flapperCount: 2,
-    ramp: { halfwayScore: 20, limit: { scrollSpeed: 115, gapSize: 74, pipeSpacing: 120, maxGapShift: 115 } },
-  },
+  ),
+  aboveNormal(5, { kind: "dual" }, { maxGapShift: 115 }, 2),
 ];
 
 export function levelConfig(level: LevelNumber): LevelConfig {

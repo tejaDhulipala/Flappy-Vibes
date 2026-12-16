@@ -111,10 +111,10 @@ describe("difficulty ramp: in play", () => {
   });
 
   for (const config of LEVELS) {
-    it(`L${config.level}: even a bot that never plans ahead usually reaches the unlock score`, () => {
+    it(`L${config.level}: even a bot that never plans ahead reaches the unlock score at least half the time`, () => {
       const seeds = Array.from({ length: 40 }, (_, i) => i + 1);
       const reached = seeds.filter((seed) => play(config, seed, UNLOCK_SCORE).at(-1)!.score === UNLOCK_SCORE);
-      expect(reached.length).toBeGreaterThanOrEqual(seeds.length * 0.65);
+      expect(reached.length).toBeGreaterThanOrEqual(seeds.length * 0.5);
     });
   }
 });

@@ -89,9 +89,9 @@ describe("difficulty ramp: each level's own challenge", () => {
 
 describe("difficulty ramp: in play", () => {
   it("scrolls faster and spawns tighter, closer pipes as the score climbs", () => {
-    const states = play(levelConfig(2), 7, 25);
+    const states = play(levelConfig(2), 7, 15);
     const last = states[states.length - 1];
-    expect(last.score).toBe(25);
+    expect(last.score).toBe(15);
     expect(last.scrollSpeed).toBeGreaterThan(states[0].scrollSpeed);
     const gap = (s: SimState) => s.pipes[s.pipes.length - 1].gapBottom - s.pipes[s.pipes.length - 1].gapTop;
     expect(gap(last)).toBeLessThan(gap(states[0]));

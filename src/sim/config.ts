@@ -138,13 +138,13 @@ const NORMAL_LEVEL = {
   gravity: 900,
   flapStrength: 260,
   maxFallSpeed: 420,
-  scrollSpeed: 72,
+  scrollSpeed: 83,
   gapSize: 90,
   pipeSpacing: 112,
   pipeWidth: 26,
   gapMargin: 40,
   maxGapShift: 90,
-  ramp: { halfwayScore: 15, limit: { scrollSpeed: 150, gapSize: 64, pipeSpacing: 100 } },
+  ramp: { halfwayScore: 15, limit: { scrollSpeed: 172, gapSize: 64, pipeSpacing: 100 } },
 } satisfies LevelConfig;
 
 /** L1, Easy: slower than L2, ~30% wider gaps, gentler gravity, more space, safe bounds. */
@@ -156,12 +156,12 @@ const EASY_LEVEL: LevelConfig = {
   gravity: 700,
   flapStrength: 230,
   maxFallSpeed: 360,
-  scrollSpeed: 50.4,
+  scrollSpeed: 58,
   gapSize: 117,
   pipeSpacing: 136,
   gapMargin: 34,
   maxGapShift: 80,
-  ramp: { halfwayScore: 15, limit: { scrollSpeed: 130, gapSize: 74, pipeSpacing: 115 } },
+  ramp: { halfwayScore: 15, limit: { scrollSpeed: 150, gapSize: 74, pipeSpacing: 115 } },
 };
 
 /**
